@@ -40,6 +40,11 @@ service cloud.firestore {
       ) || isAdmin();
 
       allow delete: if isAdmin();
+
+      // Saved customer addresses — strictly private to account owner or verified admin
+      match /addresses/{addressId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
     }
 
     // ─── Service Providers Collection ──────────────────────────────
@@ -70,6 +75,11 @@ service cloud.firestore {
       ) || isAdmin();
 
       allow delete: if isAdmin();
+
+      // Saved customer addresses — strictly private to account owner or verified admin
+      match /addresses/{addressId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
     }
 
     // ─── Bookings Collection ───────────────────────────────────────
@@ -109,7 +119,7 @@ service cloud.firestore {
           diff.affectedKeys().hasOnly(['status', 'updatedAt']) &&
           (
             (resource.data.status == 'pending' && request.resource.data.status in ['accepted', 'rejected']) ||
-            (resource.data.status == 'accepted' && request.resource.data.status in ['completed', 'rejected'])
+            (resource.data.status in ['accepted', 'on_the_way', 'arrived', 'in_progress'] && request.resource.data.status in ['completed', 'rejected'])
           );
       }
 
@@ -135,6 +145,11 @@ service cloud.firestore {
                        isAdmin();
 
       allow delete: if isAdmin();
+
+      // Saved customer addresses — strictly private to account owner or verified admin
+      match /addresses/{addressId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
     }
 
     // ─── Reviews Collection ────────────────────────────────────────
@@ -159,6 +174,11 @@ service cloud.firestore {
       ) || isAdmin();
 
       allow delete: if isAdmin();
+
+      // Saved customer addresses — strictly private to account owner or verified admin
+      match /addresses/{addressId} {
+        allow read, write: if isOwner(userId) || isAdmin();
+      }
     }
 
     // ─── Notifications Collection ──────────────────────────────────
@@ -207,6 +227,26 @@ service cloud.firestore {
 
       // Immutable audit log: cannot update or delete once written
       allow update, delete: if false;
+    }
+
+    // ─── Active Booking Locks (Prevents duplicate active bookings per customer+provider) ─
+    match /activeBookingLocks/{lockId} {
+      allow read: if isAuthenticated() && (
+        resource == null
+          ? lockId.matches('^' + request.auth.uid + '_.*')
+          : (resource.data.userId == request.auth.uid || resource.data.providerId == request.auth.uid || isAdmin())
+      );
+
+      allow create, update: if isAuthenticated() &&
+        lockId == request.auth.uid + '_' + request.resource.data.providerId &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['bookingId', 'userId', 'providerId', 'status', 'updatedAt']);
+
+      allow delete: if isAuthenticated() && (
+        resource.data.userId == request.auth.uid ||
+        resource.data.providerId == request.auth.uid ||
+        isAdmin()
+      );
     }
 
     // ─── Platform Settings Collection ──────────────────────────────

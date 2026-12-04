@@ -14,6 +14,7 @@ import {
     verifyProviderAccount,
     rejectProviderVerification,
     restrictCustomerAccount,
+    requestCustomerPasswordReset,
     flagBookingForReview,
     updateReportStatus,
     moderateReview,
@@ -30,7 +31,7 @@ import {
     Shield, Users, Wrench, Search, CheckCircle2, ShieldCheck, Mail, MapPin,
     AlertTriangle, Calendar, RefreshCw, Clock, XCircle, Filter, Eye,
     Ban, Check, Star, Sliders, Info, ShieldAlert,
-    Phone, ChevronRight, MessageSquare, Lock
+    Phone, ChevronRight, MessageSquare, Lock, KeyRound, Copy
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -86,6 +87,8 @@ const AdminDashboard = () => {
     const [moderationReason, setModerationReason] = useState('');
     const [customerRestrictModal, setCustomerRestrictModal] = useState(null); // { customerId, customerName, newStatus }
     const [restrictionReason, setRestrictionReason] = useState('');
+    const [selectedCustomerModal, setSelectedCustomerModal] = useState(null);
+    const [passwordResetModal, setPasswordResetModal] = useState(null); // { customerId, customerName, email }
     const [galleryPreview, setGalleryPreview] = useState(null); // { images, name }
     const [processingAction, setProcessingAction] = useState(false);
 
@@ -316,6 +319,27 @@ const AdminDashboard = () => {
         }
     };
 
+    const handleConfirmPasswordReset = async () => {
+        if (!passwordResetModal) return;
+        if (isPreviewMode) {
+            toast.error('Action Locked in Preview Mode — Password reset requires verified administrator authorization (admin: true).', { icon: '🔒' });
+            setPasswordResetModal(null);
+            return;
+        }
+        setProcessingAction(true);
+        try {
+            const { customerId, email } = passwordResetModal;
+            const res = await requestCustomerPasswordReset(customerId, email);
+            toast.success(`Password reset email sent to ${res.email}`);
+            setPasswordResetModal(null);
+            await fetchAllData();
+        } catch (err) {
+            toast.error(err?.message || 'Failed to send password reset email.');
+        } finally {
+            setProcessingAction(false);
+        }
+    };
+
     // ─── Booking Actions ───────────────────────────────────
     const handleConfirmFlagBooking = async (e) => {
         e.preventDefault();
@@ -417,11 +441,16 @@ const AdminDashboard = () => {
 
     const filteredCustomers = useMemo(() => {
         const customersOnly = users.filter(u => u.role !== 'provider' && u.role !== 'admin');
+        const q = searchTerm.trim().toLowerCase();
         return customersOnly.filter(c =>
-            !searchTerm ||
-            (c.fullName?.toLowerCase().includes(searchTerm.toLowerCase())) ||
-            (c.name?.toLowerCase().includes(searchTerm.toLowerCase())) ||
-            (c.email?.toLowerCase().includes(searchTerm.toLowerCase()))
+            !q ||
+            (c.fullName?.toLowerCase().includes(q)) ||
+            (c.name?.toLowerCase().includes(q)) ||
+            (c.email?.toLowerCase().includes(q)) ||
+            (c.id?.toLowerCase().includes(q)) ||
+            (c.uid?.toLowerCase().includes(q)) ||
+            (c.phone?.toLowerCase().includes(q)) ||
+            (c.contactPhone?.toLowerCase().includes(q))
         );
     }, [users, searchTerm]);
 
@@ -1092,11 +1121,13 @@ const AdminDashboard = () => {
                             <div className="space-y-4 w-full max-w-full">
                                 <div className="bg-white rounded-2xl sm:rounded-3xl border border-outline-variant/30 overflow-hidden shadow-2xs w-full max-w-full">
                                     <div className="overflow-x-auto w-full max-w-full overscroll-x-contain">
-                                        <table className="w-full min-w-[560px] text-left border-collapse text-xs">
+                                        <table className="w-full min-w-[820px] text-left border-collapse text-xs">
                                             <thead>
                                                 <tr className="bg-surface-container-low text-[11px] uppercase tracking-wider font-extrabold text-on-surface-variant border-b border-outline-variant/30">
                                                     <th className="py-3.5 px-4 sm:px-6">Customer Name</th>
+                                                    <th className="py-3.5 px-4">Customer UID</th>
                                                     <th className="py-3.5 px-4">Email Address</th>
+                                                    <th className="py-3.5 px-4">Phone Number</th>
                                                     <th className="py-3.5 px-4">Account Status</th>
                                                     <th className="py-3.5 px-4">Joined Date</th>
                                                     <th className="py-3.5 px-4 text-right">Actions</th>
@@ -1105,19 +1136,35 @@ const AdminDashboard = () => {
                                             <tbody className="divide-y divide-outline-variant/20 font-medium">
                                                 {filteredCustomers.length === 0 ? (
                                                     <tr>
-                                                        <td colSpan={5} className="py-8 text-center text-on-surface-variant font-bold">
+                                                        <td colSpan={7} className="py-8 text-center text-on-surface-variant font-bold">
                                                             No customers found.
                                                         </td>
                                                     </tr>
                                                 ) : (
                                                     filteredCustomers.map(c => {
                                                         const isRestricted = c.status === 'restricted';
+                                                        const customerUid = c.uid || c.id;
+                                                        const customerName = c.fullName || c.name || 'Customer';
+                                                        const customerPhone = c.phone || c.contactPhone || '—';
                                                         return (
-                                                            <tr key={c.id} className="hover:bg-surface-container/20 transition-colors">
+                                                            <tr
+                                                                key={c.id}
+                                                                onClick={() => setSelectedCustomerModal(c)}
+                                                                className="hover:bg-surface-container/20 transition-colors cursor-pointer"
+                                                            >
                                                                 <td className="py-3.5 px-4 sm:px-6 font-bold text-on-surface">
-                                                                    {c.fullName || c.name || 'Customer'}
+                                                                    {customerName}
                                                                 </td>
-                                                                <td className="py-3.5 px-4 text-on-surface-variant">{c.email}</td>
+                                                                <td className="py-3.5 px-4">
+                                                                    <span
+                                                                        title={customerUid}
+                                                                        className="font-mono text-[11px] text-on-surface-variant bg-surface-container/50 px-2 py-0.5 rounded-md inline-block max-w-[140px] truncate align-middle"
+                                                                    >
+                                                                        {customerUid}
+                                                                    </span>
+                                                                </td>
+                                                                <td className="py-3.5 px-4 text-on-surface-variant">{c.email || '—'}</td>
+                                                                <td className="py-3.5 px-4 text-on-surface-variant whitespace-nowrap">{customerPhone}</td>
                                                                 <td className="py-3.5 px-4">
                                                                     <span className={`px-2 py-0.5 rounded-full font-bold text-[10px] ${
                                                                         isRestricted ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-800'
@@ -1125,23 +1172,48 @@ const AdminDashboard = () => {
                                                                         {isRestricted ? 'Restricted' : 'Active'}
                                                                     </span>
                                                                 </td>
-                                                                <td className="py-3.5 px-4 text-on-surface-variant">{formatDate(c.createdAt)}</td>
-                                                                <td className="py-3.5 px-4 text-right">
-                                                                    {isRestricted ? (
+                                                                <td className="py-3.5 px-4 text-on-surface-variant whitespace-nowrap">{formatDate(c.createdAt)}</td>
+                                                                <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
+                                                                    <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
                                                                         <button
-                                                                            onClick={() => setCustomerRestrictModal({ customerId: c.id, customerName: c.fullName || c.name, newStatus: 'active' })}
-                                                                            className="px-2.5 py-1 bg-emerald-50 text-emerald-700 font-bold text-[10px] rounded-lg hover:bg-emerald-100 transition-colors cursor-pointer"
+                                                                            type="button"
+                                                                            onClick={() => setSelectedCustomerModal(c)}
+                                                                            className="px-2.5 py-1 bg-surface-container text-on-surface font-bold text-[10px] rounded-lg hover:bg-surface-variant transition-colors cursor-pointer inline-flex items-center gap-1"
+                                                                            title="View customer details"
                                                                         >
-                                                                            Reactivate
+                                                                            <Eye className="w-3 h-3" /> Details
                                                                         </button>
-                                                                    ) : (
                                                                         <button
-                                                                            onClick={() => setCustomerRestrictModal({ customerId: c.id, customerName: c.fullName || c.name, newStatus: 'restricted' })}
-                                                                            className="px-2.5 py-1 bg-red-50 text-red-600 font-bold text-[10px] rounded-lg hover:bg-red-100 transition-colors cursor-pointer"
+                                                                            type="button"
+                                                                            disabled={!c.email}
+                                                                            onClick={() => setPasswordResetModal({
+                                                                                customerId: customerUid,
+                                                                                customerName,
+                                                                                email: c.email
+                                                                            })}
+                                                                            className="px-2.5 py-1 bg-[#e6f4f1] text-[#004d4c] font-bold text-[10px] rounded-lg hover:bg-[#d5ece7] transition-colors cursor-pointer inline-flex items-center gap-1 disabled:opacity-40"
+                                                                            title="Send Firebase password reset email"
                                                                         >
-                                                                            Restrict
+                                                                            <KeyRound className="w-3 h-3" /> Reset Password
                                                                         </button>
-                                                                    )}
+                                                                        {isRestricted ? (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => setCustomerRestrictModal({ customerId: c.id, customerName, newStatus: 'active' })}
+                                                                                className="px-2.5 py-1 bg-emerald-50 text-emerald-700 font-bold text-[10px] rounded-lg hover:bg-emerald-100 transition-colors cursor-pointer"
+                                                                            >
+                                                                                Reactivate
+                                                                            </button>
+                                                                        ) : (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => setCustomerRestrictModal({ customerId: c.id, customerName, newStatus: 'restricted' })}
+                                                                                className="px-2.5 py-1 bg-red-50 text-red-600 font-bold text-[10px] rounded-lg hover:bg-red-100 transition-colors cursor-pointer"
+                                                                            >
+                                                                                Restrict
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
                                                                 </td>
                                                             </tr>
                                                         );
@@ -1588,6 +1660,146 @@ const AdminDashboard = () => {
                                     </button>
                                 </div>
                             </form>
+                        </div>
+                    </div>
+                )}
+
+                {/* ─── MODAL: CUSTOMER DETAILS ────────────────────────────────── */}
+                {selectedCustomerModal && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-xs overflow-y-auto">
+                        <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-outline-variant/40 space-y-4 max-h-[90vh] overflow-y-auto my-auto">
+                            <div className="flex items-start justify-between gap-3 border-b border-outline-variant/20 pb-3">
+                                <div>
+                                    <h3 className="font-black text-base text-on-surface">
+                                        {selectedCustomerModal.fullName || selectedCustomerModal.name || 'Customer'}
+                                    </h3>
+                                    <p className="text-xs text-on-surface-variant">Customer Account Details</p>
+                                </div>
+                                <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${
+                                    selectedCustomerModal.status === 'restricted'
+                                        ? 'bg-red-100 text-red-700'
+                                        : 'bg-emerald-100 text-emerald-800'
+                                }`}>
+                                    {selectedCustomerModal.status === 'restricted' ? 'Restricted' : 'Active'}
+                                </span>
+                            </div>
+
+                            <div className="space-y-3 text-xs bg-surface-container-low/60 p-4 rounded-2xl border border-outline-variant/20">
+                                <div>
+                                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-on-surface-variant">Firebase UID</p>
+                                    <div className="flex items-center justify-between gap-2 mt-0.5">
+                                        <span className="font-mono font-bold text-on-surface break-all">
+                                            {selectedCustomerModal.uid || selectedCustomerModal.id}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                navigator.clipboard?.writeText(selectedCustomerModal.uid || selectedCustomerModal.id);
+                                                toast.success('Customer UID copied');
+                                            }}
+                                            className="p-1.5 rounded-lg hover:bg-white text-on-surface-variant hover:text-primary cursor-pointer shrink-0"
+                                            title="Copy UID"
+                                        >
+                                            <Copy className="w-3.5 h-3.5" />
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-on-surface-variant">Email Address</p>
+                                    <p className="font-bold text-on-surface mt-0.5 break-all">{selectedCustomerModal.email || 'Not provided'}</p>
+                                </div>
+
+                                <div>
+                                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-on-surface-variant">Phone Number</p>
+                                    <p className="font-bold text-on-surface mt-0.5">
+                                        {selectedCustomerModal.phone || selectedCustomerModal.contactPhone || 'Not provided'}
+                                    </p>
+                                </div>
+
+                                <div>
+                                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-on-surface-variant">Joined Date</p>
+                                    <p className="font-bold text-on-surface mt-0.5">{formatDate(selectedCustomerModal.createdAt)}</p>
+                                </div>
+
+                                {selectedCustomerModal.status === 'restricted' && selectedCustomerModal.restrictionReason && (
+                                    <div>
+                                        <p className="text-[10px] font-extrabold uppercase tracking-wider text-red-700">Restriction Reason</p>
+                                        <p className="font-semibold text-red-800 mt-0.5">{selectedCustomerModal.restrictionReason}</p>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                <button
+                                    type="button"
+                                    disabled={!selectedCustomerModal.email}
+                                    onClick={() => {
+                                        const c = selectedCustomerModal;
+                                        setSelectedCustomerModal(null);
+                                        setPasswordResetModal({
+                                            customerId: c.uid || c.id,
+                                            customerName: c.fullName || c.name || 'Customer',
+                                            email: c.email
+                                        });
+                                    }}
+                                    className="px-4 py-2 bg-[#e6f4f1] text-[#004d4c] rounded-xl font-bold text-xs hover:bg-[#d5ece7] transition-colors inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                                >
+                                    <KeyRound className="w-3.5 h-3.5" /> Reset Password
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setSelectedCustomerModal(null)}
+                                    className="px-4 py-2 bg-surface-container text-on-surface rounded-xl font-bold text-xs hover:bg-surface-variant cursor-pointer"
+                                >
+                                    Close
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
+
+                {/* ─── MODAL: RESET CUSTOMER PASSWORD CONFIRMATION ────────────── */}
+                {passwordResetModal && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/50 backdrop-blur-xs overflow-y-auto">
+                        <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-outline-variant/40 space-y-4 max-h-[90vh] overflow-y-auto my-auto">
+                            <div className="flex items-center gap-3">
+                                <div className="w-10 h-10 rounded-xl bg-[#e6f4f1] text-[#004d4c] flex items-center justify-center shrink-0">
+                                    <KeyRound className="w-5 h-5" />
+                                </div>
+                                <div>
+                                    <h3 className="font-black text-base text-on-surface">Send Password Reset Email</h3>
+                                    <p className="text-xs text-on-surface-variant">Firebase Authentication Reset</p>
+                                </div>
+                            </div>
+
+                            <div className="bg-surface-container-low/60 p-3.5 rounded-2xl border border-outline-variant/20 space-y-1.5 text-xs">
+                                <p><span className="font-bold text-on-surface-variant">Customer:</span> <span className="font-extrabold text-on-surface">{passwordResetModal.customerName}</span></p>
+                                <p><span className="font-bold text-on-surface-variant">Email:</span> <span className="font-bold text-on-surface break-all">{passwordResetModal.email}</span></p>
+                                <p><span className="font-bold text-on-surface-variant">UID:</span> <span className="font-mono text-on-surface break-all">{passwordResetModal.customerId}</span></p>
+                            </div>
+
+                            <p className="text-xs text-on-surface-variant leading-relaxed">
+                                Firebase will send a secure password reset link directly to the customer&apos;s registered email address. Existing passwords are never viewed or modified directly.
+                            </p>
+
+                            <div className="flex justify-end gap-2 pt-1">
+                                <button
+                                    type="button"
+                                    onClick={() => setPasswordResetModal(null)}
+                                    className="px-4 py-2 text-xs font-bold text-on-surface-variant hover:bg-surface-container rounded-xl cursor-pointer"
+                                >
+                                    Cancel
+                                </button>
+                                <button
+                                    type="button"
+                                    disabled={processingAction}
+                                    onClick={handleConfirmPasswordReset}
+                                    className="px-4 py-2 bg-[#004d4c] text-white rounded-xl font-bold text-xs shadow-md disabled:opacity-50 cursor-pointer"
+                                >
+                                    {processingAction ? 'Sending...' : 'Send Reset Email'}
+                                </button>
+                            </div>
                         </div>
                     </div>
                 )}

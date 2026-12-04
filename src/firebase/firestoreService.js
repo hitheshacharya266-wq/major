@@ -11,9 +11,11 @@ import {
     setDoc,
     addDoc,
     updateDoc,
+    deleteDoc,
     query,
     where,
     onSnapshot,
+    runTransaction,
     serverTimestamp,
     writeBatch
 } from 'firebase/firestore';
@@ -21,6 +23,7 @@ import {
     ref,
     deleteObject
 } from 'firebase/storage';
+import { sendPasswordResetEmail } from 'firebase/auth';
 import { db, storage, auth } from './config';
 
 import {
@@ -29,6 +32,7 @@ import {
 } from '../services/cloudinaryService';
 
 import { DEMO_PROVIDERS } from '../data/demoProviders';
+import { isProviderBookable } from '../utils/helpers';
 
 /** Upload provider profile image to Cloudinary and return persistent secure URL and metadata */
 export const uploadProviderProfileImage = async (uid, file, onProgress) => {
@@ -102,6 +106,74 @@ export const getUserProfile = async (uid) => {
     return snap.exists() ? { id: snap.id, ...snap.data() } : null;
 };
 
+// ─── Saved Customer Addresses ─────────────────────────────
+
+/** Subscribe in real time to a customer's saved addresses */
+export const subscribeToUserAddresses = (userId, callback, onError) => {
+    if (!userId) {
+        callback([]);
+        return () => {};
+    }
+    const q = collection(db, 'users', userId, 'addresses');
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const list = snapshot.docs
+                .map(d => ({ id: d.id, ...d.data() }))
+                .sort((a, b) => getTimestampSeconds(b.updatedAt || b.createdAt) - getTimestampSeconds(a.updatedAt || a.createdAt));
+            callback(list);
+        },
+        (error) => {
+            console.error('Error listening to saved addresses:', error);
+            if (onError) onError(error);
+        }
+    );
+};
+
+/** Create or update a customer's saved address (requires valid coordinates) */
+export const saveUserAddress = async (userId, addressData, addressId = null) => {
+    if (!userId) throw new Error('User ID is required to save an address.');
+    const fullAddress = String(addressData?.fullAddress || '').trim();
+    const latitude = Number(addressData?.latitude);
+    const longitude = Number(addressData?.longitude);
+
+    if (!fullAddress) {
+        throw new Error('Full address is required.');
+    }
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+        throw new Error('Valid GPS coordinates (latitude and longitude) are required.');
+    }
+
+    const payload = {
+        label: ['Home', 'Work', 'Other'].includes(addressData?.label) ? addressData.label : 'Home',
+        fullAddress,
+        landmark: String(addressData?.landmark || '').trim(),
+        latitude,
+        longitude,
+        contactName: String(addressData?.contactName || '').trim(),
+        contactPhone: String(addressData?.contactPhone || '').trim(),
+        updatedAt: serverTimestamp()
+    };
+
+    if (addressId) {
+        const refDoc = doc(db, 'users', userId, 'addresses', addressId);
+        await setDoc(refDoc, payload, { merge: true });
+        return addressId;
+    }
+
+    const newRef = await addDoc(collection(db, 'users', userId, 'addresses'), {
+        ...payload,
+        createdAt: serverTimestamp()
+    });
+    return newRef.id;
+};
+
+/** Delete a customer's saved address */
+export const deleteUserAddress = async (userId, addressId) => {
+    if (!userId || !addressId) return;
+    await deleteDoc(doc(db, 'users', userId, 'addresses', addressId));
+};
+
 /** Get all users (admin use) */
 export const getAllUsers = async () => {
     const snap = await getDocs(collection(db, 'users'));
@@ -120,35 +192,74 @@ export const getProvidersByCategory = async (category) => {
     return snap.docs.map(d => ({ id: d.id, ...d.data() }));
 };
 
+const mergeWithDemoProviders = (dbList = []) => {
+    const dbKeySet = new Set();
+    dbList.forEach(p => {
+        if (p.email) dbKeySet.add(p.email.toLowerCase());
+        if (p.uid) dbKeySet.add(p.uid);
+        if (p.id) dbKeySet.add(p.id);
+    });
+
+    const merged = [...dbList];
+    DEMO_PROVIDERS.forEach(dp => {
+        const hasMatch = (dp.email && dbKeySet.has(dp.email.toLowerCase())) ||
+            (dp.uid && dbKeySet.has(dp.uid)) ||
+            (dp.id && dbKeySet.has(dp.id));
+        if (!hasMatch) {
+            merged.push(dp);
+        }
+    });
+    return merged;
+};
+
 /** Get all service providers (merges live Firestore providers with presentation demo providers) */
 export const getAllProviders = async () => {
     try {
         const snap = await getDocs(collection(db, 'serviceProviders'));
         const dbList = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-
-        const dbKeySet = new Set();
-        dbList.forEach(p => {
-            if (p.email) dbKeySet.add(p.email.toLowerCase());
-            if (p.uid) dbKeySet.add(p.uid);
-            if (p.id) dbKeySet.add(p.id);
-        });
-
-        // Merge in demo providers that are not already in DB
-        const merged = [...dbList];
-        DEMO_PROVIDERS.forEach(dp => {
-            const hasMatch = (dp.email && dbKeySet.has(dp.email.toLowerCase())) ||
-                (dp.uid && dbKeySet.has(dp.uid)) ||
-                (dp.id && dbKeySet.has(dp.id));
-            if (!hasMatch) {
-                merged.push(dp);
-            }
-        });
-
-        return merged;
+        return mergeWithDemoProviders(dbList);
     } catch (err) {
         console.warn('Firestore serviceProviders query failed, falling back to DEMO_PROVIDERS:', err);
         return DEMO_PROVIDERS;
     }
+};
+
+/** Subscribe in real time to all service providers so availability changes reflect immediately */
+export const subscribeToAllProviders = (callback, onError) => {
+    return onSnapshot(
+        collection(db, 'serviceProviders'),
+        (snapshot) => {
+            const dbList = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+            callback(mergeWithDemoProviders(dbList));
+        },
+        (error) => {
+            console.error('Error listening to serviceProviders:', error);
+            if (onError) onError(error);
+        }
+    );
+};
+
+/** Subscribe in real time to a single provider document */
+export const subscribeToProviderProfile = (uid, callback, onError) => {
+    if (!uid) {
+        callback(null);
+        return () => {};
+    }
+    return onSnapshot(
+        doc(db, 'serviceProviders', uid),
+        (snapshot) => {
+            if (snapshot.exists()) {
+                callback({ id: snapshot.id, ...snapshot.data() });
+                return;
+            }
+            const demo = DEMO_PROVIDERS.find(p => p.id === uid || p.uid === uid);
+            callback(demo ? { ...demo } : null);
+        },
+        (error) => {
+            console.error(`Error listening to provider ${uid}:`, error);
+            if (onError) onError(error);
+        }
+    );
 };
 
 /** Get a single provider by UID or ID */
@@ -167,9 +278,13 @@ export const getProviderProfile = async (uid) => {
     return demo ? { ...demo } : null;
 };
 
-/** Toggle provider availability */
+/** Toggle provider availability (single source of truth on serviceProviders/{uid}) */
 export const updateProviderAvailability = async (uid, available) => {
-    await updateDoc(doc(db, 'serviceProviders', uid), { available });
+    if (!uid) throw new Error('Provider UID is required.');
+    await updateDoc(doc(db, 'serviceProviders', uid), {
+        available: Boolean(available),
+        updatedAt: serverTimestamp()
+    });
 };
 
 /** Update provider rating (recalculated average) */
@@ -194,9 +309,12 @@ export const updateProviderRating = async (providerId, newRating) => {
 
 // ─── Bookings ─────────────────────────────────────────────
 
+/** Active booking statuses that block duplicate bookings with the same provider */
+export const ACTIVE_BOOKING_STATUSES = ['pending', 'accepted', 'on_the_way', 'arrived', 'in_progress'];
+
 /** Helper to extract seconds from any timestamp variant */
-const getTimestampSeconds = (ts) => {
-    if (!ts) return 0;
+const getTimestampSeconds = (ts, fallbackNow = false) => {
+    if (!ts) return fallbackNow ? Math.floor(Date.now() / 1000) : 0;
     if (typeof ts.seconds === 'number') return ts.seconds;
     if (typeof ts.toDate === 'function') {
         try { return Math.floor(ts.toDate().getTime() / 1000); } catch { return 0; }
@@ -206,15 +324,132 @@ const getTimestampSeconds = (ts) => {
     return 0;
 };
 
-/** Create a new booking */
-export const createBooking = async (bookingData) => {
-    const docRef = await addDoc(collection(db, 'bookings'), {
-        ...bookingData,
-        status: 'pending',
-        rating: null,
-        timestamp: serverTimestamp()
+const sortBookingsDesc = (list) =>
+    [...list].sort((a, b) => {
+        const aSec = getTimestampSeconds(a.timestamp || a.createdAt, true);
+        const bSec = getTimestampSeconds(b.timestamp || b.createdAt, true);
+        return bSec - aSec;
     });
-    return docRef.id;
+
+/** Find an existing active booking for (userId, providerId) if one exists */
+export const getActiveBookingForProvider = async (userId, providerId) => {
+    if (!userId || !providerId) return null;
+    const q = query(
+        collection(db, 'bookings'),
+        where('userId', '==', userId),
+        where('providerId', '==', providerId)
+    );
+    const snap = await getDocs(q);
+    const active = snap.docs
+        .map(d => ({ id: d.id, ...d.data() }))
+        .filter(b => ACTIVE_BOOKING_STATUSES.includes(b.status));
+    return active.length > 0 ? sortBookingsDesc(active)[0] : null;
+};
+
+/** Subscribe in real time to any active booking between a customer and a provider */
+export const subscribeToActiveBookingForProvider = (userId, providerId, callback, onError) => {
+    if (!userId || !providerId) {
+        callback(null);
+        return () => {};
+    }
+    const q = query(
+        collection(db, 'bookings'),
+        where('userId', '==', userId),
+        where('providerId', '==', providerId)
+    );
+    return onSnapshot(
+        q,
+        (snapshot) => {
+            const active = snapshot.docs
+                .map(d => ({ id: d.id, ...d.data() }))
+                .filter(b => ACTIVE_BOOKING_STATUSES.includes(b.status));
+            callback(active.length > 0 ? sortBookingsDesc(active)[0] : null);
+        },
+        (error) => {
+            console.error('Error listening to active booking:', error);
+            if (onError) onError(error);
+        }
+    );
+};
+
+/**
+ * Create a new booking atomically using a Firestore transaction + per-(user, provider) lock
+ * so duplicate active bookings cannot be created via double-clicks, refreshes, or multiple tabs.
+ */
+export const createBooking = async (bookingData) => {
+    const userId = auth?.currentUser?.uid || bookingData?.userId;
+    const providerId = bookingData?.providerId;
+
+    if (!userId || !providerId) {
+        throw new Error('Authenticated customer ID and provider ID are required.');
+    }
+
+    // 1. Check existing bookings first (covers legacy bookings created before activeBookingLocks)
+    const legacyActive = await getActiveBookingForProvider(userId, providerId);
+    if (legacyActive) {
+        const dupErr = new Error('You already have an active booking with this provider.');
+        dupErr.code = 'DUPLICATE_ACTIVE_BOOKING';
+        dupErr.existingBooking = legacyActive;
+        throw dupErr;
+    }
+
+    const lockId = `${userId}_${providerId}`;
+    const lockRef = doc(db, 'activeBookingLocks', lockId);
+    const providerRef = doc(db, 'serviceProviders', providerId);
+
+    // 2. Atomic Firestore transaction to verify provider availability and prevent race-condition duplicates
+    const newBookingId = await runTransaction(db, async (transaction) => {
+        const [lockSnap, providerSnap] = await Promise.all([
+            transaction.get(lockRef),
+            transaction.get(providerRef)
+        ]);
+
+        if (!providerSnap.exists() || !isProviderBookable(providerSnap.data())) {
+            const unavailErr = new Error('This service provider is currently offline or unavailable for new bookings.');
+            unavailErr.code = 'PROVIDER_UNAVAILABLE';
+            throw unavailErr;
+        }
+
+        if (lockSnap.exists()) {
+            const lockData = lockSnap.data();
+            if (lockData?.bookingId) {
+                const existingBookingRef = doc(db, 'bookings', lockData.bookingId);
+                const existingBookingSnap = await transaction.get(existingBookingRef);
+                if (
+                    existingBookingSnap.exists() &&
+                    ACTIVE_BOOKING_STATUSES.includes(existingBookingSnap.data().status)
+                ) {
+                    const dupErr = new Error('You already have an active booking with this provider.');
+                    dupErr.code = 'DUPLICATE_ACTIVE_BOOKING';
+                    dupErr.existingBooking = { id: existingBookingSnap.id, ...existingBookingSnap.data() };
+                    throw dupErr;
+                }
+            }
+        }
+
+        const newBookingRef = doc(collection(db, 'bookings'));
+        transaction.set(newBookingRef, {
+            ...bookingData,
+            userId,
+            providerId,
+            status: 'pending',
+            rating: null,
+            timestamp: serverTimestamp(),
+            updatedAt: serverTimestamp()
+        });
+
+        transaction.set(lockRef, {
+            bookingId: newBookingRef.id,
+            userId,
+            providerId,
+            status: 'pending',
+            updatedAt: serverTimestamp()
+        });
+
+        return newBookingRef.id;
+    });
+
+    return newBookingId;
 };
 
 /** Get all bookings for a specific user (one-time fetch) */
@@ -224,9 +459,7 @@ export const getBookingsByUser = async (userId) => {
         where('userId', '==', userId)
     );
     const snap = await getDocs(q);
-    return snap.docs
-        .map(d => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => getTimestampSeconds(b.timestamp) - getTimestampSeconds(a.timestamp));
+    return sortBookingsDesc(snap.docs.map(d => ({ id: d.id, ...d.data() })));
 };
 
 /** Get all bookings for a specific provider (one-time fetch) */
@@ -236,9 +469,7 @@ export const getBookingsByProvider = async (providerId) => {
         where('providerId', '==', providerId)
     );
     const snap = await getDocs(q);
-    return snap.docs
-        .map(d => ({ id: d.id, ...d.data() }))
-        .sort((a, b) => getTimestampSeconds(b.timestamp) - getTimestampSeconds(a.timestamp));
+    return sortBookingsDesc(snap.docs.map(d => ({ id: d.id, ...d.data() })));
 };
 
 /** Subscribe to realtime bookings for a specific user */
@@ -252,9 +483,7 @@ export const subscribeToUserBookings = (userId, callback, onError) => {
     return onSnapshot(
         q,
         (snapshot) => {
-            const bookings = snapshot.docs
-                .map(d => ({ id: d.id, ...d.data() }))
-                .sort((a, b) => getTimestampSeconds(b.timestamp) - getTimestampSeconds(a.timestamp));
+            const bookings = sortBookingsDesc(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
             callback(bookings);
         },
         (error) => {
@@ -275,9 +504,7 @@ export const subscribeToProviderBookings = (providerId, callback, onError) => {
     return onSnapshot(
         q,
         (snapshot) => {
-            const bookings = snapshot.docs
-                .map(d => ({ id: d.id, ...d.data() }))
-                .sort((a, b) => getTimestampSeconds(b.timestamp) - getTimestampSeconds(a.timestamp));
+            const bookings = sortBookingsDesc(snapshot.docs.map(d => ({ id: d.id, ...d.data() })));
             callback(bookings);
         },
         (error) => {
@@ -289,7 +516,26 @@ export const subscribeToProviderBookings = (providerId, callback, onError) => {
 
 /** Update booking status (pending → accepted → completed) */
 export const updateBookingStatus = async (bookingId, status) => {
-    await updateDoc(doc(db, 'bookings', bookingId), { status });
+    const bookingRef = doc(db, 'bookings', bookingId);
+    await updateDoc(bookingRef, {
+        status,
+        updatedAt: serverTimestamp()
+    });
+
+    // Release activeBookingLocks when booking is no longer active (best-effort)
+    if (!ACTIVE_BOOKING_STATUSES.includes(status)) {
+        try {
+            const snap = await getDoc(bookingRef);
+            if (snap.exists()) {
+                const data = snap.data();
+                if (data.userId && data.providerId) {
+                    await deleteDoc(doc(db, 'activeBookingLocks', `${data.userId}_${data.providerId}`));
+                }
+            }
+        } catch {
+            // Non-blocking: createBooking transaction also checks booking status directly
+        }
+    }
 };
 
 /** Rate a completed booking */
@@ -871,6 +1117,40 @@ export const restrictCustomerAccount = async (customerId, status, reason = '', a
         details: { status },
         reason
     });
+};
+
+/**
+ * Authorize via /api/admin (requires admin: true custom claim), log the audit event,
+ * and dispatch Firebase's secure password reset email to the customer's registered email.
+ */
+export const requestCustomerPasswordReset = async (customerId, email) => {
+    if (!auth?.currentUser) {
+        throw new Error('Administrator authentication is required.');
+    }
+    if (!customerId) {
+        throw new Error('Customer UID is required.');
+    }
+
+    const token = await auth.currentUser.getIdToken();
+    const res = await fetch('/api/admin', {
+        method: 'POST',
+        headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify({
+            action: 'log-customer-password-reset',
+            payload: { customerId, email }
+        })
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !data.email) {
+        throw new Error(data.error || `Password reset authorization failed (HTTP ${res.status}).`);
+    }
+
+    await sendPasswordResetEmail(auth, data.email);
+    return { success: true, email: data.email };
 };
 
 // ─── Bookings Admin ────────────────────────────────────────

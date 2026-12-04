@@ -244,12 +244,70 @@ export const normalizeCategory = (cat) => {
     return found ? found.id : withUnderscore;
 };
 
+/**
+ * Single source of truth for whether a provider is online, verified, and eligible
+ * for customer discovery and new bookings. Never assumes online if `available` is missing.
+ */
+export const isProviderBookable = (provider) => {
+    if (!provider || typeof provider !== 'object') return false;
+    if (provider.available !== true) return false;
+    if (provider.status === 'suspended' || provider.status === 'deactivated') return false;
+    if (
+        provider.verified === false ||
+        provider.verificationStatus === 'rejected' ||
+        provider.verificationStatus === 'pending'
+    ) {
+        return false;
+    }
+    return true;
+};
+
 /** Booking status badge colors (Tailwind classes) */
 export const STATUS_STYLES = {
-    pending: 'bg-amber-100 text-amber-800',
-    accepted: 'bg-blue-100 text-blue-800',
-    completed: 'bg-emerald-100 text-emerald-800',
-    rejected: 'bg-red-100 text-red-800',
+    pending: 'bg-amber-100 text-amber-800 border border-amber-200',
+    accepted: 'bg-blue-100 text-blue-800 border border-blue-200',
+    on_the_way: 'bg-[#e6f4f1] text-[#006a69] border border-[#006a69]/30',
+    arrived: 'bg-emerald-100 text-[#006c49] border border-[#006c49]/30',
+    in_progress: 'bg-teal-100 text-teal-800 border border-teal-200',
+    completed: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
+    rejected: 'bg-red-100 text-red-800 border border-red-200',
+    cancelled: 'bg-slate-100 text-slate-700 border border-slate-200',
+};
+
+/** Human-readable labels for booking statuses */
+export const BOOKING_STATUS_LABELS = {
+    pending: 'Pending',
+    accepted: 'Accepted',
+    on_the_way: 'On the Way',
+    arrived: 'Arrived',
+    in_progress: 'In Progress',
+    completed: 'Completed',
+    rejected: 'Declined',
+    cancelled: 'Cancelled',
+};
+
+export const formatBookingStatus = (status) => {
+    if (!status) return 'Pending';
+    return BOOKING_STATUS_LABELS[status] || String(status).replace(/_/g, ' ');
+};
+
+/** Haversine distance in meters between two { latitude, longitude } points */
+export const calculateDistanceMeters = (lat1, lon1, lat2, lon2) => {
+    if (
+        typeof lat1 !== 'number' || typeof lon1 !== 'number' ||
+        typeof lat2 !== 'number' || typeof lon2 !== 'number'
+    ) {
+        return Infinity;
+    }
+    const R = 6371000;
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) *
+        Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 };
 
 /** Format a Firestore timestamp to a human-readable string */

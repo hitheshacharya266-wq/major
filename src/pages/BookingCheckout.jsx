@@ -1,12 +1,20 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { getProviderProfile, createBooking, createNotification } from '../firebase/firestoreService';
-import { formatCurrency } from '../utils/helpers';
+import {
+    subscribeToProviderProfile,
+    createBooking,
+    createNotification,
+    subscribeToActiveBookingForProvider,
+    subscribeToUserAddresses
+} from '../firebase/firestoreService';
+import { formatCurrency, isProviderBookable } from '../utils/helpers';
 import PageTransition from '../components/PageTransition';
 import LoadingSpinner from '../components/LoadingSpinner';
 import Footer from '../components/Footer';
 import ProviderAvatar from '../components/ProviderAvatar';
+import ActiveBookingPanel from '../components/ActiveBookingPanel';
+import AddressSelectorModal from '../components/AddressSelectorModal';
 import {
     Calendar, Clock, MapPin, CreditCard, ShieldCheck, ArrowRight,
     ArrowLeft, CheckCircle2, AlertCircle, Wrench
@@ -17,63 +25,140 @@ const BookingCheckout = () => {
     const { providerId } = useParams();
     const { currentUser, userProfile } = useAuth();
     const navigate = useNavigate();
+    const location = useLocation();
+    const submitLockRef = useRef(false);
 
     const [step, setStep] = useState(1);
     const [provider, setProvider] = useState(null);
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
+    const [activeBooking, setActiveBooking] = useState(null);
+    const [checkingActiveBooking, setCheckingActiveBooking] = useState(true);
 
     // Form inputs
-    const [selectedDate, setSelectedDate] = useState('2026-07-30');
+    const todayIso = new Date().toISOString().split('T')[0];
+    const [selectedDate, setSelectedDate] = useState(todayIso);
     const [selectedSlot, setSelectedSlot] = useState('10:00 AM - 12:00 PM');
-    const [address, setAddress] = useState('Flat 402, Royal Palms, Bejai Main Road, Mangaluru');
+    const [address, setAddress] = useState(userProfile?.address || '');
+    const [selectedAddressMeta, setSelectedAddressMeta] = useState(null);
+    const [savedAddresses, setSavedAddresses] = useState([]);
+    const [addressModalOpen, setAddressModalOpen] = useState(false);
+    const [customerLocation, setCustomerLocation] = useState(null);
+    const [locatingCustomer, setLocatingCustomer] = useState(false);
     const [instructions, setInstructions] = useState('');
     const [paymentMethod, setPaymentMethod] = useState('cod');
 
     useEffect(() => {
+        if (userProfile?.address) {
+            setAddress((prev) => prev || userProfile.address);
+        }
+    }, [userProfile?.address]);
+
+    // Subscribe to customer's saved addresses
+    useEffect(() => {
+        if (!currentUser?.uid) return undefined;
+        const unsubscribe = subscribeToUserAddresses(
+            currentUser.uid,
+            (list) => {
+                setSavedAddresses(list || []);
+                if (list && list.length > 0) {
+                    setSelectedAddressMeta((prev) => prev || list[0]);
+                    setAddress((prev) => prev || list[0].fullAddress || '');
+                    setCustomerLocation((prev) =>
+                        prev ||
+                        (Number.isFinite(list[0].latitude) && Number.isFinite(list[0].longitude)
+                            ? { latitude: list[0].latitude, longitude: list[0].longitude }
+                            : null)
+                    );
+                }
+            }
+        );
+        return () => unsubscribe();
+    }, [currentUser?.uid]);
+
+    const handleSelectSavedAddress = (addr) => {
+        if (!addr) return;
+        setSelectedAddressMeta(addr);
+        setAddress(addr.fullAddress || '');
+        if (Number.isFinite(addr.latitude) && Number.isFinite(addr.longitude)) {
+            setCustomerLocation({ latitude: addr.latitude, longitude: addr.longitude });
+        }
+    };
+
+    useEffect(() => {
         let isMounted = true;
 
-        const fetchProvider = async () => {
-            try {
-                const data = await getProviderProfile(providerId);
-                if (isMounted) {
-                    if (data) {
-                        setProvider(data);
-                    } else {
-                        setProvider({
-                            id: providerId,
-                            uid: providerId,
-                            name: 'Service Professional',
-                            category: 'general',
-                            price: 399
-                        });
-                    }
-                    setLoading(false);
+        const unsubscribe = subscribeToProviderProfile(
+            providerId,
+            (data) => {
+                if (!isMounted) return;
+                if (data) {
+                    setProvider(data);
+                } else {
+                    setProvider({
+                        id: providerId,
+                        uid: providerId,
+                        name: 'Service Professional',
+                        category: 'general',
+                        price: 399,
+                        available: false
+                    });
                 }
-            } catch (err) {
-                console.error('Error fetching provider profile for checkout:', err);
+                setLoading(false);
+            },
+            (err) => {
+                console.error('Error subscribing to provider profile for checkout:', err);
                 if (isMounted) {
                     setProvider({
                         id: providerId,
                         uid: providerId,
                         name: 'Service Professional',
                         category: 'general',
-                        price: 399
+                        price: 399,
+                        available: false
                     });
                     setLoading(false);
                 }
             }
-        };
-        fetchProvider();
+        );
+
         return () => {
             isMounted = false;
+            unsubscribe();
         };
     }, [providerId]);
 
+    // Subscribe to existing active booking for this customer + provider
+    useEffect(() => {
+        const targetProviderId = provider?.uid || provider?.id || providerId;
+        if (!currentUser?.uid || !targetProviderId) {
+            setCheckingActiveBooking(false);
+            return;
+        }
+        setCheckingActiveBooking(true);
+        const unsubscribe = subscribeToActiveBookingForProvider(
+            currentUser.uid,
+            targetProviderId,
+            (existing) => {
+                setActiveBooking(existing);
+                setCheckingActiveBooking(false);
+            },
+            () => setCheckingActiveBooking(false)
+        );
+        return () => unsubscribe();
+    }, [currentUser?.uid, provider?.uid, provider?.id, providerId]);
+
     const handleCreateBooking = async () => {
+        if (submitLockRef.current || submitting) return;
+
         if (!currentUser) {
             toast.error('Please sign in to confirm your booking');
             navigate('/login');
+            return;
+        }
+
+        if (activeBooking) {
+            toast.error('You already have an active booking with this provider.');
             return;
         }
 
@@ -83,31 +168,53 @@ const BookingCheckout = () => {
             return;
         }
 
-        if (provider?.status === 'suspended' || provider?.status === 'deactivated') {
-            toast.error('This service provider is currently suspended or unavailable for bookings.');
-            navigate('/search');
+        if (!isProviderBookable(provider)) {
+            toast.error('This service provider is currently offline or unavailable for new bookings.');
             return;
         }
 
+        if (!address.trim()) {
+            toast.error('Please enter your service address.');
+            setStep(1);
+            return;
+        }
+
+        submitLockRef.current = true;
         setSubmitting(true);
         try {
             const targetProviderId = provider?.uid || provider?.id || providerId;
             const targetProviderName = provider?.name || provider?.fullName || provider?.displayName || 'Service Professional';
+            const customerName =
+                userProfile?.fullName?.trim() ||
+                userProfile?.name?.trim() ||
+                currentUser.displayName?.trim() ||
+                'Customer';
+            const basePrice = (typeof provider?.price === 'number' && provider.price > 0) ? provider.price : 399;
 
             const bookingData = {
                 userId: currentUser.uid,
-                userName: userProfile?.fullName || userProfile?.name || currentUser.displayName || 'Customer',
-                userEmail: currentUser.email,
+                userName: customerName,
+                userEmail: currentUser.email || '',
                 providerId: targetProviderId,
                 providerName: targetProviderName,
                 gender: provider?.gender || 'male',
                 photoURL: provider?.photoURL || provider?.image || '',
                 category: provider?.category || 'general',
+                ...(location.state?.selectedService ? { serviceType: location.state.selectedService } : {}),
                 date: selectedDate,
                 slot: selectedSlot,
-                address,
-                notes: instructions,
-                price: provider?.price || 399,
+                address: address.trim(),
+                ...(selectedAddressMeta?.label ? { addressLabel: selectedAddressMeta.label } : {}),
+                ...(selectedAddressMeta?.landmark ? { landmark: selectedAddressMeta.landmark } : {}),
+                ...(selectedAddressMeta?.contactName ? { contactName: selectedAddressMeta.contactName } : {}),
+                ...(selectedAddressMeta?.contactPhone ? { contactPhone: selectedAddressMeta.contactPhone } : {}),
+                ...(customerLocation ? {
+                    customerLocation,
+                    destinationLat: customerLocation.latitude,
+                    destinationLng: customerLocation.longitude
+                } : {}),
+                notes: instructions.trim(),
+                price: basePrice,
                 paymentMethod,
                 status: 'pending'
             };
@@ -133,11 +240,21 @@ const BookingCheckout = () => {
             }
 
             toast.success('Booking confirmed successfully! 🎉');
-            navigate('/user-dashboard');
-        } catch {
-            toast.error('Booking submitted! Redirecting to dashboard...');
-            navigate('/user-dashboard');
+            navigate('/my-bookings');
+        } catch (err) {
+            if (err?.code === 'PROVIDER_UNAVAILABLE') {
+                toast.error('This service provider just went offline or is unavailable for new bookings.');
+            } else if (err?.code === 'DUPLICATE_ACTIVE_BOOKING') {
+                if (err.existingBooking) {
+                    setActiveBooking(err.existingBooking);
+                }
+                toast.error('You already have an active booking with this provider.');
+            } else {
+                console.error('[BookingCheckout] Failed to create booking:', err);
+                toast.error(err?.message || 'Failed to create booking. Please try again.');
+            }
         } finally {
+            submitLockRef.current = false;
             setSubmitting(false);
         }
     };
@@ -157,7 +274,7 @@ const BookingCheckout = () => {
 
     return (
         <PageTransition>
-            <div className="min-h-screen flex flex-col bg-surface font-body-md text-on-surface">
+            <div className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col bg-surface font-body-md text-on-surface">
                 <section className="bg-surface-container-low border-b border-outline-variant/30 py-3.5 sm:py-5">
                     <div className="max-w-container-max mx-auto px-4 sm:px-8 flex items-center justify-between">
                         <button
@@ -173,6 +290,35 @@ const BookingCheckout = () => {
                 </section>
 
                 <main className="max-w-container-max mx-auto px-4 sm:px-8 py-6 sm:py-10 flex-1 w-full">
+                    {checkingActiveBooking ? (
+                        <div className="max-w-lg mx-auto py-12">
+                            <LoadingSpinner text="Checking for existing active bookings..." />
+                        </div>
+                    ) : activeBooking ? (
+                        <div className="max-w-lg mx-auto">
+                            <ActiveBookingPanel booking={activeBooking} />
+                        </div>
+                    ) : !isProviderBookable(provider) ? (
+                        <div className="max-w-lg mx-auto bg-white rounded-3xl p-6 sm:p-8 border border-amber-200 shadow-sm text-center space-y-4">
+                            <div className="w-14 h-14 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto">
+                                <AlertCircle className="w-7 h-7" />
+                            </div>
+                            <h2 className="text-lg sm:text-xl font-black text-on-surface">
+                                Provider Currently Unavailable
+                            </h2>
+                            <p className="text-xs sm:text-sm text-on-surface-variant leading-relaxed">
+                                {provider?.name || 'This service provider'} is currently offline or unavailable for new bookings. Please choose another available provider.
+                            </p>
+                            <button
+                                type="button"
+                                onClick={() => navigate('/search')}
+                                className="px-6 py-3 bg-[#006a69] text-white font-bold text-xs sm:text-sm rounded-xl hover:bg-[#005655] transition-colors cursor-pointer"
+                            >
+                                Browse Available Providers
+                            </button>
+                        </div>
+                    ) : (
+                    <>
                     {/* Stepper Bar */}
                     <div className="max-w-md mx-auto mb-6 sm:mb-10">
                         <div className="flex items-center justify-between relative px-4">
@@ -212,14 +358,122 @@ const BookingCheckout = () => {
 
                                     <div className="space-y-4">
                                         <div>
-                                            <label className="block text-xs font-bold text-on-surface uppercase tracking-wider mb-2">Service Location Address</label>
+                                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                                <label className="block text-xs font-bold text-on-surface uppercase tracking-wider">Service Location Address</label>
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => setAddressModalOpen(true)}
+                                                        className="inline-flex items-center gap-1.5 text-xs font-bold text-white bg-[#006a69] px-3 py-1.5 rounded-xl hover:bg-[#005655] transition-colors cursor-pointer"
+                                                    >
+                                                        <MapPin className="w-3.5 h-3.5" />
+                                                        <span>{savedAddresses.length > 0 ? 'Saved Addresses / Add New' : 'Add & Pin Address'}</span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={locatingCustomer}
+                                                        onClick={() => {
+                                                            if (!navigator.geolocation) {
+                                                                toast.error('Geolocation is not supported by your browser.');
+                                                                return;
+                                                            }
+                                                            setLocatingCustomer(true);
+                                                            navigator.geolocation.getCurrentPosition(
+                                                                async (pos) => {
+                                                                    const lat = pos.coords.latitude;
+                                                                    const lng = pos.coords.longitude;
+                                                                    setCustomerLocation({
+                                                                        latitude: lat,
+                                                                        longitude: lng,
+                                                                        accuracy: pos.coords.accuracy ?? null
+                                                                    });
+                                                                    setSelectedAddressMeta(null);
+
+                                                                    try {
+                                                                        const res = await fetch(
+                                                                            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}`
+                                                                        );
+                                                                        if (res.ok) {
+                                                                            const data = await res.json();
+                                                                            if (data?.display_name) {
+                                                                                setAddress(data.display_name);
+                                                                            }
+                                                                        }
+                                                                    } catch {
+                                                                        // Non-blocking: coordinates are still pinned
+                                                                    }
+
+                                                                    setLocatingCustomer(false);
+                                                                    toast.success('Current GPS location pinned!');
+                                                                },
+                                                                (err) => {
+                                                                    setLocatingCustomer(false);
+                                                                    toast.error(err.code === 1
+                                                                        ? 'Location permission denied. Choose a saved address or enter your address manually.'
+                                                                        : 'Could not detect GPS location.');
+                                                                },
+                                                                { enableHighAccuracy: true, timeout: 12000, maximumAge: 5000 }
+                                                            );
+                                                        }}
+                                                        className="inline-flex items-center gap-1.5 text-xs font-bold text-[#006a69] bg-[#e6f4f1] px-3 py-1.5 rounded-xl hover:bg-[#d5ece7] transition-colors cursor-pointer disabled:opacity-50"
+                                                    >
+                                                        <MapPin className="w-3.5 h-3.5" />
+                                                        <span>{locatingCustomer ? 'Detecting GPS...' : customerLocation ? 'GPS Pinned ✓' : 'Use Current Location'}</span>
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            {/* Quick Saved Address Cards */}
+                                            {savedAddresses.length > 0 && (
+                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-3">
+                                                    {savedAddresses.slice(0, 4).map((addr) => {
+                                                        const isSelected = selectedAddressMeta?.id === addr.id;
+                                                        return (
+                                                            <button
+                                                                key={addr.id}
+                                                                type="button"
+                                                                onClick={() => handleSelectSavedAddress(addr)}
+                                                                className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                                                                    isSelected
+                                                                        ? 'border-[#006a69] bg-[#e6f4f1]/60 ring-1 ring-[#006a69]/20'
+                                                                        : 'border-outline-variant/40 bg-surface hover:border-[#006a69]/50'
+                                                                }`}
+                                                            >
+                                                                <div className="flex items-center justify-between gap-2 mb-0.5">
+                                                                    <span className="text-xs font-extrabold text-[#0b1c30]">{addr.label || 'Home'}</span>
+                                                                    {isSelected && <span className="text-[10px] font-bold text-[#006a69]">Selected</span>}
+                                                                </div>
+                                                                <p className="text-[11px] text-[#3d4949] line-clamp-2">{addr.fullAddress}</p>
+                                                            </button>
+                                                        );
+                                                    })}
+                                                </div>
+                                            )}
+
                                             <textarea
                                                 value={address}
-                                                onChange={(e) => setAddress(e.target.value)}
+                                                onChange={(e) => {
+                                                    setAddress(e.target.value);
+                                                    setSelectedAddressMeta(null);
+                                                }}
                                                 rows={2}
                                                 className="w-full p-3.5 bg-surface border border-outline-variant/40 rounded-xl text-sm font-medium outline-none resize-none focus:ring-2 focus:ring-primary/20"
-                                                placeholder="Enter full doorstep address..."
+                                                placeholder="Select a saved address above or enter full doorstep address..."
                                             />
+                                            {(selectedAddressMeta || customerLocation) && (
+                                                <div className="mt-2 flex flex-wrap items-center gap-2">
+                                                    {selectedAddressMeta && (
+                                                        <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#e6f4f1] text-[#006a69]">
+                                                            Address selected: {selectedAddressMeta.label || 'Saved'}
+                                                        </span>
+                                                    )}
+                                                    {customerLocation && (
+                                                        <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#006c49] border border-emerald-200">
+                                                            GPS pinned ({customerLocation.latitude.toFixed(5)}, {customerLocation.longitude.toFixed(5)})
+                                                        </span>
+                                                    )}
+                                                </div>
+                                            )}
                                         </div>
 
                                         <div>
@@ -235,7 +489,13 @@ const BookingCheckout = () => {
                                     </div>
 
                                     <button
-                                        onClick={() => setStep(2)}
+                                        onClick={() => {
+                                            if (!address.trim()) {
+                                                toast.error('Please enter your service location address.');
+                                                return;
+                                            }
+                                            setStep(2);
+                                        }}
                                         className="w-full h-11 sm:h-13 bg-primary text-white font-bold text-sm sm:text-base rounded-xl sm:rounded-2xl hover:bg-primary/90 transition-all flex items-center justify-center gap-2 cursor-pointer shadow-md shadow-primary/20"
                                     >
                                         <span>Continue to Select Date & Time</span>
@@ -413,7 +673,20 @@ const BookingCheckout = () => {
                             </div>
                         </div>
                     </div>
+                    </>
+                    )}
                 </main>
+
+                <AddressSelectorModal
+                    isOpen={addressModalOpen}
+                    onClose={() => setAddressModalOpen(false)}
+                    userId={currentUser?.uid}
+                    savedAddresses={savedAddresses}
+                    selectedAddressId={selectedAddressMeta?.id}
+                    onSelectAddress={handleSelectSavedAddress}
+                    defaultContactName={userProfile?.fullName || userProfile?.name || currentUser?.displayName || ''}
+                    defaultContactPhone={userProfile?.phone || ''}
+                />
 
                 <Footer />
             </div>

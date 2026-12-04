@@ -1,7 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
-import { getAllProviders, getProviderStats } from '../firebase/firestoreService';
-import { SERVICE_CATEGORIES, normalizeCategory, formatCurrency } from '../utils/helpers';
+import { subscribeToAllProviders, getProviderStats } from '../firebase/firestoreService';
+import { SERVICE_CATEGORIES, normalizeCategory, formatCurrency, isProviderBookable } from '../utils/helpers';
 import PageTransition from '../components/PageTransition';
 import LoadingSpinner from '../components/LoadingSpinner';
 import Footer from '../components/Footer';
@@ -37,47 +37,51 @@ const SearchResults = () => {
     useEffect(() => {
         let isMounted = true;
 
-        const fetchProviders = async () => {
-            try {
-                const dbProviders = await getAllProviders();
-                
-                // Enhance each provider with real rating from reviews without touching protected bookings
-                const enhanced = await Promise.all(
-                    dbProviders.map(async (p) => {
-                        const providerId = p.uid || p.id;
-                        let stats = { rating: null, ratingCount: 0, completedJobsCount: 0 };
-                        try {
-                            // Public stats query only checks reviews, NEVER protected bookings
-                            stats = await getProviderStats(providerId, false);
-                        } catch (statsErr) {
-                            console.warn(`Could not load stats for provider ${providerId}:`, statsErr);
-                        }
-                        return {
-                            ...p,
-                            id: providerId,
-                            rating: stats.rating ?? p.rating ?? null,
-                            ratingCount: (stats.ratingCount > 0 ? stats.ratingCount : null) ?? p.ratingCount ?? 0,
-                            completedJobsCount: p.completedJobsCount ?? p.completedJobs ?? stats.completedJobsCount ?? 0
-                        };
-                    })
-                );
+        const unsubscribe = subscribeToAllProviders(
+            async (dbProviders) => {
+                try {
+                    const enhanced = await Promise.all(
+                        dbProviders.map(async (p) => {
+                            const providerId = p.uid || p.id;
+                            let stats = { rating: null, ratingCount: 0, completedJobsCount: 0 };
+                            try {
+                                stats = await getProviderStats(providerId, false);
+                            } catch (statsErr) {
+                                console.warn(`Could not load stats for provider ${providerId}:`, statsErr);
+                            }
+                            return {
+                                ...p,
+                                id: providerId,
+                                rating: stats.rating ?? p.rating ?? null,
+                                ratingCount: (stats.ratingCount > 0 ? stats.ratingCount : null) ?? p.ratingCount ?? 0,
+                                completedJobsCount: p.completedJobsCount ?? p.completedJobs ?? stats.completedJobsCount ?? 0
+                            };
+                        })
+                    );
 
-                if (isMounted) {
-                    setProviders(enhanced);
-                    setLoading(false);
+                    if (isMounted) {
+                        setProviders(enhanced);
+                        setLoading(false);
+                    }
+                } catch (err) {
+                    console.error('Error enhancing providers from Firestore:', err);
+                    if (isMounted) {
+                        setProviders([]);
+                        setLoading(false);
+                    }
                 }
-            } catch (err) {
-                console.error('Error loading providers from Firestore:', err);
+            },
+            () => {
                 if (isMounted) {
                     setProviders([]);
                     setLoading(false);
                 }
             }
-        };
+        );
 
-        fetchProviders();
         return () => {
             isMounted = false;
+            unsubscribe();
         };
     }, []);
 
@@ -88,8 +92,8 @@ const SearchResults = () => {
         const queryCat = normalizeCategory(normSearchQuery);
 
         return providers.filter(p => {
-            // Exclude suspended and deactivated providers from customer search
-            if (p.status === 'suspended' || p.status === 'deactivated') {
+            // Strict single-source-of-truth: exclude offline, suspended, deactivated, or unverified providers
+            if (!isProviderBookable(p)) {
                 return false;
             }
 
@@ -113,7 +117,6 @@ const SearchResults = () => {
                 (priceTier === 'mid' && priceVal > 350 && priceVal <= 500) ||
                 (priceTier === 'high' && priceVal > 500);
 
-            // 'now' requires actively available/online, 'today' / 'all' includes all registered providers
             const matchesAvailable = availability === 'now' ? (p.available === true) : true;
 
             return matchesCategory && matchesQuery && matchesRating && matchesPrice && matchesAvailable;
@@ -162,7 +165,7 @@ const SearchResults = () => {
         <PageTransition>
             <div className="min-h-screen flex flex-col bg-[#f8f9ff] font-sans text-on-surface overflow-x-hidden w-full max-w-full">
                 <main className="max-w-[1320px] mx-auto px-4 sm:px-6 md:px-8 py-5 sm:py-8 flex-1 w-full min-w-0 space-y-5 sm:space-y-6">
-                    
+
                     {/* Header Banner & Prominent Search Box */}
                     <div className="space-y-4 w-full max-w-full min-w-0">
                         <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 sm:gap-4 w-full max-w-full min-w-0">
@@ -230,7 +233,7 @@ const SearchResults = () => {
 
                     {/* Main Layout Grid: 4-Col Sidebar + 8-Col Provider Cards */}
                     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-8 items-start w-full max-w-full min-w-0">
-                        
+
                         {/* FILTERS SIDEBAR (Desktop Sticky & Mobile Expandable) */}
                         <aside className={`lg:col-span-4 flex flex-col gap-6 lg:sticky lg:top-24 w-full max-w-full min-w-0 ${mobileFilterOpen ? 'block' : 'hidden lg:block'}`}>
                             <div className="bg-white rounded-2xl p-4 sm:p-5 border border-outline-variant/40 shadow-2xs flex flex-col gap-4 text-left w-full">
@@ -372,7 +375,7 @@ const SearchResults = () => {
                             ) : (
                                 filteredProviders.map(provider => {
                                     const catInfo = SERVICE_CATEGORIES.find(c => normalizeCategory(c.id) === normalizeCategory(provider.category));
-                                    
+
                                     // Fallback price logic matching reference screenshot
                                     const priceVal = (typeof provider.price === 'number' && provider.price > 0)
                                         ? provider.price
@@ -419,7 +422,7 @@ const SearchResults = () => {
                                             {/* Main Content & Details */}
                                             <div className="flex-1 flex flex-col justify-between space-y-3 w-full max-w-full min-w-0">
                                                 <div className="space-y-2 w-full max-w-full min-w-0">
-                                                    
+
                                                     {/* Desktop Header Row: Name + Verified Badge (Left) & Price Tag (Right) */}
                                                     <div className="hidden sm:flex flex-row justify-between items-start gap-2 w-full">
                                                         <div className="flex-1 min-w-0">
@@ -470,7 +473,7 @@ const SearchResults = () => {
 
                                                 {/* Mobile Row for Price + Action Buttons */}
                                                 <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-3 border-t border-outline-variant/20 mt-auto w-full max-w-full min-w-0">
-                                                    
+
                                                     {/* Price Tag Row on Mobile */}
                                                     <div className="sm:hidden flex items-center justify-between w-full pb-1">
                                                         <span className="text-[11px] font-extrabold text-on-surface-variant uppercase tracking-wider">Service Fee</span>

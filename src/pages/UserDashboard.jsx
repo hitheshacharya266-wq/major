@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
-import { getBookingsByUser, createReview, getProviderStats } from '../firebase/firestoreService';
-import { formatCurrency } from '../utils/helpers';
+import { subscribeToUserBookings, createReview, getProviderStats } from '../firebase/firestoreService';
+import { formatCurrency, formatBookingStatus, STATUS_STYLES } from '../utils/helpers';
 import PageTransition from '../components/PageTransition';
 import LoadingSpinner from '../components/LoadingSpinner';
 import Footer from '../components/Footer';
@@ -28,25 +28,20 @@ const UserDashboard = () => {
 
     useEffect(() => {
         if (!currentUser) return;
-        let isMounted = true;
 
-        const fetchBookings = async () => {
-            try {
-                const userBookings = await getBookingsByUser(currentUser.uid);
-                if (isMounted) {
-                    setBookings(userBookings);
-                    setLoading(false);
-                }
-            } catch (err) {
-                console.error('Error fetching user bookings:', err);
-                if (isMounted) setLoading(false);
+        const unsubscribe = subscribeToUserBookings(
+            currentUser.uid,
+            (userBookings) => {
+                setBookings(userBookings || []);
+                setLoading(false);
+            },
+            (err) => {
+                console.error('Error subscribing to user bookings:', err);
+                setLoading(false);
             }
-        };
+        );
 
-        fetchBookings();
-        return () => {
-            isMounted = false;
-        };
+        return () => unsubscribe();
     }, [currentUser]);
 
     const handleOpenReviewModal = (booking) => {
@@ -89,14 +84,16 @@ const UserDashboard = () => {
 
     const userName = userProfile?.fullName || userProfile?.name || currentUser?.displayName || 'Customer';
 
+    const ACTIVE_ACCEPTED_STATUSES = ['accepted', 'on_the_way', 'arrived', 'in_progress'];
     const filteredBookings = bookings.filter(b => {
         if (filterStatus === 'all') return true;
+        if (filterStatus === 'accepted') return ACTIVE_ACCEPTED_STATUSES.includes(b.status);
         return b.status === filterStatus;
     });
 
     return (
         <PageTransition>
-            <div className="min-h-screen flex flex-col bg-[#f8f9ff] font-sans text-on-surface items-center w-full">
+            <div className="min-h-screen w-full max-w-full overflow-x-hidden flex flex-col bg-[#f8f9ff] font-sans text-on-surface">
                 
                 {/* HERO HEADER BANNER (Centered) */}
                 <section className="bg-white border-b border-outline-variant/30 py-6 sm:py-8 w-full">
@@ -124,39 +121,39 @@ const UserDashboard = () => {
                     style={{ maxWidth: '1280px', marginLeft: 'auto', marginRight: 'auto', width: '100%' }}
                 >
                     
-                    {/* STATS OVERVIEW CARDS (3 Columns across Desktop & Mobile) */}
-                    <div className="grid grid-cols-3 gap-3 sm:gap-6 items-stretch w-full">
-                        <div className="bg-white rounded-2xl p-4 sm:p-6 border border-outline-variant/30 shadow-2xs flex flex-col sm:flex-row items-center gap-3 text-center sm:text-left">
+                    {/* STATS OVERVIEW CARDS (Responsive across Mobile & Desktop) */}
+                    <div className="grid grid-cols-1 min-[420px]:grid-cols-3 gap-3 sm:gap-6 items-stretch w-full">
+                        <div className="bg-white rounded-2xl p-3.5 sm:p-6 border border-outline-variant/30 shadow-2xs flex flex-row min-[420px]:flex-col sm:flex-row items-center gap-3 text-left min-[420px]:text-center sm:text-left min-w-0">
                             <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-[#e6f4f1] text-[#004d4c] flex items-center justify-center font-bold text-lg sm:text-xl shrink-0">
                                 📋
                             </div>
-                            <div>
+                            <div className="min-w-0">
                                 <p className="text-xl sm:text-3xl font-black text-on-surface">{bookings.length}</p>
-                                <p className="text-[11px] sm:text-xs text-on-surface-variant font-bold">Total Bookings</p>
+                                <p className="text-[11px] sm:text-xs text-on-surface-variant font-bold truncate">Total Bookings</p>
                             </div>
                         </div>
 
-                        <div className="bg-white rounded-2xl p-4 sm:p-6 border border-outline-variant/30 shadow-2xs flex flex-col sm:flex-row items-center gap-3 text-center sm:text-left">
+                        <div className="bg-white rounded-2xl p-3.5 sm:p-6 border border-outline-variant/30 shadow-2xs flex flex-row min-[420px]:flex-col sm:flex-row items-center gap-3 text-left min-[420px]:text-center sm:text-left min-w-0">
                             <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center font-bold text-lg sm:text-xl shrink-0">
                                 ⏳
                             </div>
-                            <div>
+                            <div className="min-w-0">
                                 <p className="text-xl sm:text-3xl font-black text-on-surface">
-                                    {bookings.filter(b => b.status === 'pending' || b.status === 'accepted').length}
+                                    {bookings.filter(b => ['pending', 'accepted', 'on_the_way', 'arrived', 'in_progress'].includes(b.status)).length}
                                 </p>
-                                <p className="text-[11px] sm:text-xs text-on-surface-variant font-bold">Active / Pending</p>
+                                <p className="text-[11px] sm:text-xs text-on-surface-variant font-bold truncate">Active / Pending</p>
                             </div>
                         </div>
 
-                        <div className="bg-white rounded-2xl p-4 sm:p-6 border border-outline-variant/30 shadow-2xs flex flex-col sm:flex-row items-center gap-3 text-center sm:text-left">
+                        <div className="bg-white rounded-2xl p-3.5 sm:p-6 border border-outline-variant/30 shadow-2xs flex flex-row min-[420px]:flex-col sm:flex-row items-center gap-3 text-left min-[420px]:text-center sm:text-left min-w-0">
                             <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold text-lg sm:text-xl shrink-0">
                                 ✅
                             </div>
-                            <div>
+                            <div className="min-w-0">
                                 <p className="text-xl sm:text-3xl font-black text-on-surface">
                                     {bookings.filter(b => b.status === 'completed').length}
                                 </p>
-                                <p className="text-[11px] sm:text-xs text-on-surface-variant font-bold">Completed</p>
+                                <p className="text-[11px] sm:text-xs text-on-surface-variant font-bold truncate">Completed</p>
                             </div>
                         </div>
                     </div>
@@ -166,13 +163,17 @@ const UserDashboard = () => {
                         <span className="text-[#004d4c] border-b-2 border-[#004d4c] pb-2 cursor-pointer shrink-0">
                             My Bookings
                         </span>
-                        {['all', 'pending', 'accepted', 'completed', 'rejected'].map(st => (
+                        {['all', 'pending', 'accepted', 'completed', 'rejected', 'cancelled'].map(st => (
                             <button
                                 key={st}
                                 onClick={() => setFilterStatus(st)}
-                                className={`pb-2 capitalize transition-colors cursor-pointer shrink-0 ${filterStatus === st ? 'text-[#004d4c] font-black underline' : 'text-on-surface-variant hover:text-[#004d4c]'}`}
+                                className={`pb-2 transition-colors cursor-pointer shrink-0 ${filterStatus === st ? 'text-[#004d4c] font-black underline' : 'text-on-surface-variant hover:text-[#004d4c]'}`}
                             >
-                                {st} ({st === 'all' ? bookings.length : bookings.filter(b => b.status === st).length})
+                                {st === 'all' ? 'All' : formatBookingStatus(st)} ({st === 'all'
+                                    ? bookings.length
+                                    : st === 'accepted'
+                                        ? bookings.filter(b => ACTIVE_ACCEPTED_STATUSES.includes(b.status)).length
+                                        : bookings.filter(b => b.status === st).length})
                             </button>
                         ))}
                     </div>
@@ -210,12 +211,13 @@ const UserDashboard = () => {
                                                 <div className="space-y-1 flex-1 min-w-0">
                                                     <div className="flex flex-wrap items-center gap-2">
                                                         <span className="font-black text-sm sm:text-base text-on-surface truncate">{b.providerName || 'Service Technician'}</span>
-                                                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${b.status === 'completed' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : b.status === 'accepted' ? 'bg-blue-50 text-blue-700 border border-blue-200' : b.status === 'rejected' ? 'bg-red-50 text-red-700 border border-red-200' : 'bg-amber-50 text-amber-700 border border-amber-200'}`}>
-                                                            {b.status || 'PENDING'}
+                                                        <span className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${STATUS_STYLES[b.status] || STATUS_STYLES.pending}`}>
+                                                            {formatBookingStatus(b.status)}
                                                         </span>
                                                     </div>
-                                                    <p className="text-xs text-on-surface-variant font-medium">Category: <span className="font-bold text-on-surface capitalize">{b.category || b.serviceType || 'General'}</span></p>
-                                                    <p className="text-xs text-on-surface-variant font-medium">Scheduled: <span className="font-bold text-on-surface">{b.date || 'Jul 30, 2026'}, {b.slot || '10:00 AM - 12:00 PM'}</span></p>
+                                                    <p className="text-xs text-on-surface-variant font-medium">Category: <span className="font-bold text-on-surface capitalize">{b.category || b.serviceType || 'Service'}</span></p>
+                                                    <p className="text-xs text-on-surface-variant font-medium">Scheduled: <span className="font-bold text-on-surface">{b.date || 'Scheduled'}, {b.slot || 'Standard'}</span></p>
+                                                    <p className="text-[11px] text-on-surface-variant font-mono">Ref: {b.id}</p>
                                                     {b.address && <p className="text-xs text-on-surface-variant truncate max-w-md">📍 {b.address}</p>}
                                                 </div>
                                             </div>
@@ -263,15 +265,20 @@ const UserDashboard = () => {
                             <div className="bg-[#e6f4f1] rounded-3xl p-6 border border-[#004d4c]/15 shadow-2xs space-y-4 text-left">
                                 <h3 className="font-black text-base sm:text-lg text-[#004d4c]">Quick Actions</h3>
                                 <div className="space-y-3">
-                                    <div className="bg-white p-3.5 rounded-2xl border border-outline-variant/20 flex items-center gap-3 shadow-2xs hover:border-[#004d4c] transition-colors cursor-pointer">
+                                    <Link
+                                        to="/search"
+                                        className="bg-white p-3.5 rounded-2xl border border-outline-variant/20 flex items-center gap-3 shadow-2xs hover:border-[#004d4c] transition-colors cursor-pointer"
+                                    >
                                         <div className="w-10 h-10 rounded-xl bg-[#e6f4f1] text-[#004d4c] flex items-center justify-center font-bold shrink-0">
                                             <Navigation className="w-5 h-5 text-[#004d4c]" />
                                         </div>
                                         <div>
-                                            <p className="text-xs sm:text-sm font-black text-on-surface">Track Booking</p>
-                                            <p className="text-[11px] text-on-surface-variant font-medium">Real-time updates</p>
+                                            <p className="text-xs sm:text-sm font-black text-on-surface">Book Again</p>
+                                            <p className="text-[11px] text-on-surface-variant font-medium">
+                                                Find verified pros nearby
+                                            </p>
                                         </div>
-                                    </div>
+                                    </Link>
 
                                     <div className="bg-white p-3.5 rounded-2xl border border-outline-variant/20 flex items-center gap-3 shadow-2xs hover:border-[#004d4c] transition-colors cursor-pointer">
                                         <div className="w-10 h-10 rounded-xl bg-[#e6f4f1] text-[#004d4c] flex items-center justify-center font-bold shrink-0">

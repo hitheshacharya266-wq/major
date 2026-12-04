@@ -25,8 +25,9 @@ const ProtectedRoute = ({ children, allowedRoles }) => {
         return <Navigate to="/login" replace />;
     }
 
-    // Explicit Admin Route Check
-    if (allowedRoles && allowedRoles.includes('admin')) {
+    // Explicit Admin-Only Route Check
+    const isAdminOnlyRoute = allowedRoles && allowedRoles.length === 1 && allowedRoles[0] === 'admin';
+    if (isAdminOnlyRoute) {
         if (!isAdmin) {
             return (
                 <div className="min-h-screen flex items-center justify-center bg-surface px-4">
@@ -53,8 +54,8 @@ const ProtectedRoute = ({ children, allowedRoles }) => {
         return children;
     }
 
-    // Role check for non-admin routes — redirect to the correct dashboard if role doesn't match
-    if (allowedRoles && userProfile && !allowedRoles.includes(userProfile.role)) {
+    // Role check for multi-role / non-admin routes — redirect to the user's dashboard if role is not allowed
+    if (allowedRoles && userProfile && !(isAdmin && allowedRoles.includes('admin')) && !allowedRoles.includes(userProfile.role)) {
         return <Navigate to={getDashboardPath(userProfile.role)} replace />;
     }
 

@@ -540,6 +540,47 @@ export default async function handler(req, res) {
                 });
             }
 
+            case 'log-customer-password-reset': {
+                const { customerId, email } = payload || {};
+                if (!customerId || typeof customerId !== 'string') {
+                    return res.status(400).json({ error: 'customerId is required.' });
+                }
+
+                let userRecord;
+                try {
+                    userRecord = await adminAuth.getUser(customerId);
+                } catch (authErr) {
+                    if (authErr?.code === 'auth/user-not-found') {
+                        return res.status(404).json({ error: 'Firebase Auth account not found for this customer.' });
+                    }
+                    throw authErr;
+                }
+
+                const targetEmail = userRecord.email || email;
+                if (!targetEmail) {
+                    return res.status(400).json({ error: 'This customer account does not have a registered email address.' });
+                }
+
+                await adminDb.collection('adminAuditLogs').add({
+                    adminUid: callerUid,
+                    adminEmail: callerEmail,
+                    action: 'CUSTOMER_PASSWORD_RESET_EMAIL',
+                    targetType: 'customer',
+                    targetId: customerId,
+                    details: { email: targetEmail },
+                    reason: 'Administrator triggered Firebase password reset email',
+                    timestamp: FieldValue.serverTimestamp()
+                });
+
+                return res.status(200).json({
+                    success: true,
+                    action: 'log-customer-password-reset',
+                    customerId,
+                    email: targetEmail,
+                    timestamp: new Date().toISOString()
+                });
+            }
+
             default:
                 return res.status(400).json({ error: `Unknown or unsupported administrative action: ${action}` });
         }

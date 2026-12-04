@@ -36,7 +36,7 @@ const PageTransition = ({ children }) => {
             initial="initial"
             animate="animate"
             exit="exit"
-            className="w-full flex-1 flex flex-col items-center"
+            className="w-full max-w-full overflow-x-hidden flex-1 flex flex-col"
             style={{ width: '100%' }}
         >
             {children}

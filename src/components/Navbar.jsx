@@ -95,12 +95,22 @@ const Navbar = () => {
                                 Help
                             </Link>
                             {currentUser && (
-                                <Link
-                                    to={effectiveDashboardPath}
-                                    className={`transition-colors cursor-pointer py-1 ${location.pathname.includes('dashboard') ? 'text-primary border-b-2 border-primary' : 'text-on-surface-variant hover:text-primary'}`}
-                                >
-                                    {isAdmin ? 'Admin Dashboard' : 'Dashboard'}
-                                </Link>
+                                <>
+                                    <Link
+                                        to={effectiveDashboardPath}
+                                        className={`transition-colors cursor-pointer py-1 ${location.pathname.includes('dashboard') ? 'text-primary border-b-2 border-primary' : 'text-on-surface-variant hover:text-primary'}`}
+                                    >
+                                        {isAdmin ? 'Admin Dashboard' : 'Dashboard'}
+                                    </Link>
+                                    {!isAdmin && role === 'provider' && (
+                                        <Link
+                                            to="/my-bookings"
+                                            className={`transition-colors cursor-pointer py-1 ${location.pathname === '/my-bookings' ? 'text-primary border-b-2 border-primary' : 'text-on-surface-variant hover:text-primary'}`}
+                                        >
+                                            My Bookings
+                                        </Link>
+                                    )}
+                                </>
                             )}
                         </div>
                     )}
@@ -174,9 +184,16 @@ const Navbar = () => {
                                                             <Shield className="w-4 h-4 text-primary shrink-0" /> Admin Control Panel
                                                         </Link>
                                                     ) : (
-                                                        <Link to={effectiveDashboardPath} onClick={() => setProfileOpen(false)} className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-on-surface hover:bg-surface-container hover:text-primary transition-colors">
-                                                            <LayoutDashboard className="w-4 h-4 text-primary shrink-0" /> Dashboard
-                                                        </Link>
+                                                        <>
+                                                            <Link to={effectiveDashboardPath} onClick={() => setProfileOpen(false)} className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-on-surface hover:bg-surface-container hover:text-primary transition-colors">
+                                                                <LayoutDashboard className="w-4 h-4 text-primary shrink-0" /> Dashboard
+                                                            </Link>
+                                                            {role === 'provider' && (
+                                                                <Link to="/my-bookings" onClick={() => setProfileOpen(false)} className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-on-surface hover:bg-surface-container hover:text-primary transition-colors">
+                                                                    <Wrench className="w-4 h-4 text-primary shrink-0" /> My Bookings
+                                                                </Link>
+                                                            )}
+                                                        </>
                                                     )}
                                                     <Link to="/profile" onClick={() => setProfileOpen(false)} className="flex items-center gap-2.5 px-3 py-2 rounded-xl text-on-surface hover:bg-surface-container hover:text-primary transition-colors">
                                                         <User className="w-4 h-4 text-primary shrink-0" /> Account Profile
@@ -240,7 +257,12 @@ const Navbar = () => {
                                             <Shield className="w-4 h-4" /> Admin Control Panel
                                         </Link>
                                     ) : (
-                                        <Link to={effectiveDashboardPath} onClick={() => setMobileOpen(false)} className="block py-2.5 text-primary font-extrabold border-b border-outline-variant/10">Dashboard</Link>
+                                        <>
+                                            <Link to={effectiveDashboardPath} onClick={() => setMobileOpen(false)} className="block py-2.5 text-primary font-extrabold border-b border-outline-variant/10">Dashboard</Link>
+                                            {role === 'provider' && (
+                                                <Link to="/my-bookings" onClick={() => setMobileOpen(false)} className="block py-2.5 text-on-surface hover:text-primary border-b border-outline-variant/10">My Bookings</Link>
+                                            )}
+                                        </>
                                     )}
                                     <Link to="/profile" onClick={() => setMobileOpen(false)} className="block py-2.5 text-on-surface hover:text-primary border-b border-outline-variant/10">Account Profile</Link>
                                     <Link to="/settings" onClick={() => setMobileOpen(false)} className="block py-2.5 text-on-surface hover:text-primary border-b border-outline-variant/10">Settings</Link>

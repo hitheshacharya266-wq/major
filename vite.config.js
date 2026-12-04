@@ -49,11 +49,11 @@ export default defineConfig({
       }
     }
   ],
+  resolve: {
+    dedupe: ['react', 'react-dom']
+  },
   server: {
     port: 5173,
     open: '/admin-dashboard'
-  },
-  optimizeDeps: {
-    exclude: ['lucide-react']
   }
 })

@@ -1,20 +1,25 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { getProviderProfile, getProviderReviews, getProviderStats } from '../firebase/firestoreService';
-import { SERVICE_CATEGORIES, formatCurrency } from '../utils/helpers';
+import { useAuth } from '../contexts/AuthContext';
+import { subscribeToProviderProfile, getProviderReviews, getProviderStats, subscribeToActiveBookingForProvider } from '../firebase/firestoreService';
+import { SERVICE_CATEGORIES, formatCurrency, isProviderBookable } from '../utils/helpers';
 import PageTransition from '../components/PageTransition';
 import LoadingSpinner from '../components/LoadingSpinner';
 import Footer from '../components/Footer';
 import ProviderAvatar from '../components/ProviderAvatar';
 import PortfolioGalleryModal from '../components/PortfolioGalleryModal';
 import ReportModal from '../components/ReportModal';
+import ActiveBookingPanel from '../components/ActiveBookingPanel';
 import { AlertTriangle, ShieldAlert } from 'lucide-react';
 
 const ProviderProfile = () => {
   const { id } = useParams();
+  const { currentUser } = useAuth();
   const [provider, setProvider] = useState(null);
   const [reviews, setReviews] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [activeBooking, setActiveBooking] = useState(null);
+  const [checkingActiveBooking, setCheckingActiveBooking] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState('11:30 AM');
   const [selectedDate, setSelectedDate] = useState('TODAY 24');
   const [selectedService, setSelectedService] = useState('main');
@@ -24,57 +29,68 @@ const ProviderProfile = () => {
   useEffect(() => {
     let isMounted = true;
 
-    const fetchProviderData = async () => {
-        try {
-            const data = await getProviderProfile(id);
-            if (!data) {
-                if (isMounted) {
-                    setProvider(null);
-                    setLoading(false);
-                }
-                return;
-            }
-
-            let revs = [];
-            let st = { completedJobsCount: 0, rating: null, ratingCount: 0 };
-
-            try {
-                revs = await getProviderReviews(id);
-            } catch (revErr) {
-                console.warn('Error loading provider reviews:', revErr);
-            }
-
-            try {
-                // Do not query protected bookings for public visitors
-                st = await getProviderStats(id, false);
-            } catch (stErr) {
-                console.warn('Error loading provider stats:', stErr);
-            }
-
-            if (isMounted) {
-                setProvider({
-                    ...data,
-                    id: data.uid || data.id,
-                    rating: st.rating ?? data.rating ?? null,
-                    ratingCount: st.ratingCount ?? data.ratingCount ?? (revs ? revs.length : 0),
-                    completedJobsCount: data.completedJobsCount ?? data.completedJobs ?? st.completedJobsCount ?? 0
-                });
-                setReviews(revs || []);
-                setLoading(false);
-            }
-        } catch (err) {
-            console.error('Error loading provider profile:', err);
-            if (isMounted) {
-                setProvider(null);
-                setLoading(false);
-            }
+    const unsubscribe = subscribeToProviderProfile(
+      id,
+      async (data) => {
+        if (!isMounted) return;
+        if (!data) {
+          setProvider(null);
+          setLoading(false);
+          return;
         }
-    };
-    fetchProviderData();
+
+        let revs = [];
+        let st = { completedJobsCount: 0, rating: null, ratingCount: 0 };
+        try { revs = await getProviderReviews(id); } catch { /* ignore */ }
+        try { st = await getProviderStats(id, false); } catch { /* ignore */ }
+
+        if (isMounted) {
+          setProvider({
+            ...data,
+            id: data.uid || data.id,
+            rating: st.rating ?? data.rating ?? null,
+            ratingCount: st.ratingCount ?? data.ratingCount ?? (revs ? revs.length : 0),
+            completedJobsCount: data.completedJobsCount ?? data.completedJobs ?? st.completedJobsCount ?? 0
+          });
+          setReviews(revs || []);
+          setLoading(false);
+        }
+      },
+      () => {
+        if (isMounted) {
+          setProvider(null);
+          setLoading(false);
+        }
+      }
+    );
+
     return () => {
         isMounted = false;
+        unsubscribe();
     };
   }, [id]);
+
+  // Subscribe in real time to any active booking between the current customer and this provider
+  useEffect(() => {
+    const targetProviderId = provider?.uid || provider?.id;
+    if (!currentUser?.uid || !targetProviderId) {
+      return undefined;
+    }
+
+    const unsubscribe = subscribeToActiveBookingForProvider(
+      currentUser.uid,
+      targetProviderId,
+      (existing) => {
+        setActiveBooking(existing);
+        setCheckingActiveBooking(false);
+      },
+      () => {
+        setCheckingActiveBooking(false);
+      }
+    );
+
+    return () => unsubscribe();
+  }, [currentUser?.uid, provider?.uid, provider?.id]);
 
   if (loading) {
     return (
@@ -419,13 +435,29 @@ const ProviderProfile = () => {
 
             {/* Right Booking Widget */}
             <aside className="w-full lg:w-[400px] shrink-0 max-w-full min-w-0">
+              {checkingActiveBooking ? (
+                <div className="lg:sticky lg:top-24 bg-white/95 backdrop-blur-md p-6 rounded-2xl border border-primary/20 shadow-xl">
+                  <LoadingSpinner text="Checking booking status..." />
+                </div>
+              ) : activeBooking ? (
+                <div className="lg:sticky lg:top-24">
+                  <ActiveBookingPanel booking={activeBooking} />
+                </div>
+              ) : (
               <div className="lg:sticky lg:top-24 bg-white/95 backdrop-blur-md p-4 sm:p-6 lg:p-7 rounded-2xl border border-primary/20 shadow-xl space-y-4 sm:space-y-5 w-full max-w-full">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h3 className="text-lg sm:text-xl font-bold text-on-surface">Instant Booking</h3>
-                  <div className="px-2.5 py-1 bg-secondary-container/30 text-secondary text-xs font-semibold rounded-full flex items-center gap-1.5 shadow-2xs shrink-0">
-                    <span className="w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
-                    <span>Available Now</span>
-                  </div>
+                  {isProviderBookable(provider) ? (
+                    <div className="px-2.5 py-1 bg-secondary-container/30 text-secondary text-xs font-semibold rounded-full flex items-center gap-1.5 shadow-2xs shrink-0">
+                      <span className="w-2 h-2 rounded-full bg-secondary animate-pulse"></span>
+                      <span>Available Now</span>
+                    </div>
+                  ) : (
+                    <div className="px-2.5 py-1 bg-slate-100 text-slate-600 text-xs font-semibold rounded-full flex items-center gap-1.5 shrink-0">
+                      <span className="w-2 h-2 rounded-full bg-slate-400"></span>
+                      <span>Currently Offline</span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-3 sm:space-y-4 w-full max-w-full">
@@ -507,22 +539,29 @@ const ProviderProfile = () => {
                     <span className="text-sm sm:text-base lg:text-lg font-bold text-on-surface">Total Due</span>
                     <span className="text-xl sm:text-2xl font-black text-primary shrink-0">{price ? formatCurrency(price + 99) : 'TBD'}</span>
                   </div>
-                  {provider.status === 'suspended' || provider.status === 'deactivated' ? (
+                  {!isProviderBookable(provider) ? (
                     <div className="space-y-2">
-                      <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs">
-                        <p className="font-bold flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" /> Service Unavailable</p>
-                        <p className="mt-0.5 text-[11px]">{provider.suspensionReason || 'This partner account is currently suspended by administration.'}</p>
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-800 text-xs">
+                        <p className="font-bold flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" /> Provider Unavailable</p>
+                        <p className="mt-0.5 text-[11px]">
+                          {provider.status === 'suspended' || provider.status === 'deactivated'
+                            ? (provider.suspensionReason || 'This partner account is currently unavailable.')
+                            : provider.available !== true
+                              ? 'This service provider is currently offline and not accepting new bookings.'
+                              : 'This provider is pending verification and cannot accept new bookings yet.'}
+                        </p>
                       </div>
                       <button
                         disabled
                         className="w-full py-3.5 px-4 bg-gray-200 text-gray-500 rounded-xl font-bold text-sm cursor-not-allowed text-center"
                       >
-                        Provider Unavailable
+                        Currently Unavailable
                       </button>
                     </div>
                   ) : (
                     <Link
                       to={`/checkout/${provider.id}`}
+                      state={{ selectedService, selectedDate, selectedSlot }}
                       className="w-full py-3 sm:py-3.5 lg:py-4 px-4 sm:px-6 bg-primary hover:bg-[#005655] text-white rounded-xl font-bold text-sm sm:text-base lg:text-lg shadow-md hover:shadow-lg active:scale-[0.98] transition-all duration-200 flex justify-center items-center text-center cursor-pointer"
                     >
                       Book Appointment
@@ -545,6 +584,7 @@ const ProviderProfile = () => {
                   <p className="text-[11px] sm:text-xs text-on-surface-variant leading-snug">Your booking is protected by ServiceHub Guarantee.</p>
                 </div>
               </div>
+              )}
             </aside>
           </div>
         </main>

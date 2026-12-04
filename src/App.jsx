@@ -6,7 +6,7 @@ import RedirectIfAuth from './components/RedirectIfAuth';
 import LoadingSpinner from './components/LoadingSpinner';
 import ErrorBoundary from './components/ErrorBoundary';
 import { AnimatePresence } from 'framer-motion';
-import { Toaster } from 'react-hot-toast';
+import ServiceHubToaster from './components/ServiceHubToaster';
 
 // Core Pages
 import LandingPage from './pages/LandingPage';
@@ -35,23 +35,7 @@ function App() {
                     <ErrorBoundary>
                         <Navbar />
 
-                        <Toaster
-                            position="top-right"
-                            toastOptions={{
-                                duration: 4000,
-                                style: {
-                                    background: '#ffffff',
-                                    color: '#0b1c30',
-                                    border: '1px solid #bcc9c8',
-                                    boxShadow: '0 12px 24px -10px rgba(0, 106, 105, 0.15)',
-                                    borderRadius: '16px',
-                                    fontSize: '14px',
-                                    fontWeight: '600',
-                                    fontFamily: 'Plus Jakarta Sans, sans-serif',
-                                    padding: '12px 16px',
-                                },
-                            }}
-                        />
+                        <ServiceHubToaster />
 
                         <AnimatePresence mode="wait">
                             <Routes>
