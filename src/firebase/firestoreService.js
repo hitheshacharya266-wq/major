@@ -514,7 +514,7 @@ export const subscribeToProviderBookings = (providerId, callback, onError) => {
     );
 };
 
-/** Update booking status (pending → accepted → completed) */
+/** Update booking status (pending → accepted → on_the_way → arrived → in_progress → completed) */
 export const updateBookingStatus = async (bookingId, status) => {
     const bookingRef = doc(db, 'bookings', bookingId);
     await updateDoc(bookingRef, {
@@ -536,6 +536,88 @@ export const updateBookingStatus = async (bookingId, status) => {
             // Non-blocking: createBooking transaction also checks booking status directly
         }
     }
+};
+
+// ─── Live Location Tracking ───────────────────────────────
+
+/**
+ * Create or update the single live-tracking document for a booking.
+ * Keyed strictly by `bookingId` so duplicate tracking records cannot exist.
+ */
+export const upsertBookingTracking = async (bookingId, {
+    providerId,
+    customerId,
+    latitude,
+    longitude,
+    accuracy = null,
+    heading = null,
+    speed = null,
+    trackingStatus = 'active'
+}) => {
+    const authUid = auth?.currentUser?.uid;
+    const effectiveProviderId = authUid || providerId;
+    if (!bookingId || !effectiveProviderId || !customerId) {
+        throw new Error('bookingId, authenticated providerId, and customerId are required for tracking.');
+    }
+    if (trackingStatus === 'active' && (!Number.isFinite(latitude) || !Number.isFinite(longitude))) {
+        throw new Error('Valid numeric latitude and longitude are required for active tracking.');
+    }
+    const trackingRef = doc(db, 'tracking', bookingId);
+    await setDoc(trackingRef, {
+        bookingId,
+        providerId: effectiveProviderId,
+        customerId,
+        latitude: Number.isFinite(latitude) ? latitude : null,
+        longitude: Number.isFinite(longitude) ? longitude : null,
+        accuracy: Number.isFinite(accuracy) ? accuracy : null,
+        heading: Number.isFinite(heading) ? heading : null,
+        speed: Number.isFinite(speed) ? speed : null,
+        trackingStatus,
+        updatedAt: serverTimestamp()
+    }, { merge: true });
+};
+
+/**
+ * Stop live location tracking for a booking and clear stored coordinates
+ * so no unnecessary location data is retained after completion or cancellation.
+ */
+export const stopBookingTracking = async (bookingId, providerId, customerId) => {
+    if (!bookingId || !providerId || !customerId) return;
+    const trackingRef = doc(db, 'tracking', bookingId);
+    await setDoc(trackingRef, {
+        bookingId,
+        providerId,
+        customerId,
+        latitude: null,
+        longitude: null,
+        accuracy: null,
+        heading: null,
+        speed: null,
+        trackingStatus: 'stopped',
+        updatedAt: serverTimestamp()
+    }, { merge: true });
+};
+
+/**
+ * Subscribe to real-time live tracking updates for a single booking.
+ */
+export const subscribeToBookingTracking = (bookingId, callback, onError) => {
+    if (!bookingId) return () => {};
+    const trackingRef = doc(db, 'tracking', bookingId);
+    return onSnapshot(
+        trackingRef,
+        (snapshot) => {
+            if (!snapshot.exists()) {
+                callback(null);
+                return;
+            }
+            callback({ id: snapshot.id, ...snapshot.data() });
+        },
+        (error) => {
+            console.error('Error listening to booking tracking:', error);
+            if (onError) onError(error);
+        }
+    );
 };
 
 /** Rate a completed booking */

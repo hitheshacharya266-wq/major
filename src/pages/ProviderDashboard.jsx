@@ -6,19 +6,23 @@ import {
     updateBookingStatus,
     subscribeToProviderProfile,
     updateProviderAvailability,
-    createNotification
+    createNotification,
+    upsertBookingTracking,
+    stopBookingTracking
 } from '../firebase/firestoreService';
 import { SERVICE_CATEGORIES, STATUS_STYLES, formatBookingStatus, formatCurrency } from '../utils/helpers';
+import useProviderLocationTracking from '../hooks/useProviderLocationTracking';
 import PageTransition from '../components/PageTransition';
 import LoadingSpinner from '../components/LoadingSpinner';
 import Footer from '../components/Footer';
 import ProviderAvatar from '../components/ProviderAvatar';
 import PortfolioModal from '../components/PortfolioModal';
 import ProfilePhotoModal from '../components/ProfilePhotoModal';
+import ProviderNavigationPanel from '../components/ProviderNavigationPanel';
 import {
     CheckCircle2, MapPin, ShieldCheck,
     ToggleLeft, ToggleRight, User, Image as ImageIcon,
-    Camera, AlertTriangle, AlertCircle
+    Camera, AlertTriangle, AlertCircle, Navigation, Radio, Square, Play
 } from 'lucide-react';
 import toast from 'react-hot-toast';
 
@@ -31,6 +35,19 @@ const ProviderDashboard = () => {
     const [portfolioModalOpen, setPortfolioModalOpen] = useState(false);
     const [photoModalOpen, setPhotoModalOpen] = useState(false);
     const [updatingBookingId, setUpdatingBookingId] = useState(null);
+    const [expandedRouteBookingId, setExpandedRouteBookingId] = useState(null);
+
+    const {
+        activeBookingId,
+        trackingState,
+        trackingError,
+        permissionDenied,
+        lastPosition,
+        lastSyncedAt,
+        isOffline,
+        startTracking,
+        stopTracking
+    } = useProviderLocationTracking();
 
     useEffect(() => {
         if (!currentUser) return;
@@ -62,6 +79,15 @@ const ProviderDashboard = () => {
         };
     }, [currentUser]);
 
+    // Automatically stop active GPS watcher if the tracked booking is completed, cancelled, or rejected
+    useEffect(() => {
+        if (!activeBookingId) return;
+        const tracked = bookings.find(b => b.id === activeBookingId);
+        if (tracked && ['completed', 'cancelled', 'rejected'].includes(tracked.status)) {
+            stopTracking({ persistStop: true });
+        }
+    }, [bookings, activeBookingId, stopTracking]);
+
     const sendBookingNotification = async (booking, newStatus) => {
         if (!booking?.userId) return;
         try {
@@ -73,6 +99,18 @@ const ProviderDashboard = () => {
                 type = 'booking_accepted';
                 title = 'Booking Accepted 🎉';
                 message = `${provider?.name || 'Service Partner'} accepted your ${booking.category || 'service'} booking request.`;
+            } else if (newStatus === 'on_the_way') {
+                type = 'booking_on_the_way';
+                title = 'Provider On The Way 🚗';
+                message = `${provider?.name || 'Service Partner'} has started the journey to your location. Track live on your dashboard.`;
+            } else if (newStatus === 'arrived') {
+                type = 'booking_arrived';
+                title = 'Provider Arrived 📍';
+                message = `${provider?.name || 'Service Partner'} has arrived at your service location.`;
+            } else if (newStatus === 'in_progress') {
+                type = 'booking_in_progress';
+                title = 'Service Started 🔧';
+                message = `${provider?.name || 'Service Partner'} has started working on your ${booking.category || 'service'}.`;
             } else if (newStatus === 'rejected') {
                 type = 'booking_rejected';
                 title = 'Booking Update ℹ️';
@@ -106,6 +144,44 @@ const ProviderDashboard = () => {
 
         setUpdatingBookingId(bookingId);
         try {
+            if (newStatus === 'on_the_way') {
+                const trackRes = await startTracking(booking);
+                if (!trackRes.ok) {
+                    toast.error(trackRes.error || 'Location access is required to start your journey.');
+                    return;
+                }
+                await updateBookingStatus(bookingId, 'on_the_way');
+                toast.success('Journey started! Live location sharing is active.');
+                await sendBookingNotification(booking, 'on_the_way');
+                return;
+            }
+
+            if (newStatus === 'arrived') {
+                if (activeBookingId === bookingId) {
+                    await stopTracking({ persistStop: false });
+                }
+                await upsertBookingTracking(bookingId, {
+                    providerId: booking.providerId,
+                    customerId: booking.userId,
+                    latitude: lastPosition?.latitude ?? null,
+                    longitude: lastPosition?.longitude ?? null,
+                    accuracy: lastPosition?.accuracy ?? null,
+                    trackingStatus: 'arrived'
+                });
+                await updateBookingStatus(bookingId, 'arrived');
+                toast.success('Marked as arrived! Location sharing paused.');
+                await sendBookingNotification(booking, 'arrived');
+                return;
+            }
+
+            if (newStatus === 'completed' || newStatus === 'rejected' || newStatus === 'cancelled') {
+                if (activeBookingId === bookingId) {
+                    await stopTracking({ persistStop: true });
+                } else {
+                    await stopBookingTracking(bookingId, booking.providerId, booking.userId).catch(() => {});
+                }
+            }
+
             await updateBookingStatus(bookingId, newStatus);
             toast.success(`Booking ${formatBookingStatus(newStatus)}!`);
             await sendBookingNotification(booking, newStatus);
@@ -114,6 +190,24 @@ const ProviderDashboard = () => {
             toast.error('Failed to update job status');
         } finally {
             setUpdatingBookingId(null);
+        }
+    };
+
+    const handleStopSharing = async (booking) => {
+        if (activeBookingId === booking.id) {
+            await stopTracking({ persistStop: true });
+        } else {
+            await stopBookingTracking(booking.id, booking.providerId, booking.userId).catch(() => {});
+        }
+        toast.success('Live location sharing stopped.');
+    };
+
+    const handleResumeSharing = async (booking) => {
+        const res = await startTracking(booking);
+        if (res.ok) {
+            toast.success('Live location sharing resumed.');
+        } else {
+            toast.error(res.error || 'Unable to resume location sharing.');
         }
     };
 
@@ -312,8 +406,56 @@ const ProviderDashboard = () => {
                         </div>
                     </div>
 
+                    {/* LIVE LOCATION SHARING BANNER / PERMISSION ALERT */}
+                    {trackingState === 'active' && activeBookingId && (
+                        <div className="bg-[#e6f4f1] border border-[#006a69]/30 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+                            <div className="flex items-start sm:items-center gap-3 min-w-0">
+                                <div className="w-10 h-10 rounded-xl bg-[#006a69] text-white flex items-center justify-center shrink-0">
+                                    <Radio className="w-5 h-5 animate-pulse" />
+                                </div>
+                                <div className="min-w-0">
+                                    <p className="text-sm font-extrabold text-[#0b1c30] flex flex-wrap items-center gap-2">
+                                        You are sharing your location
+                                        {isOffline && (
+                                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                                                Offline — waiting to sync
+                                            </span>
+                                        )}
+                                    </p>
+                                    <p className="text-xs text-[#3d4949] break-words">
+                                        {lastPosition
+                                            ? `GPS: ${lastPosition.latitude.toFixed(5)}, ${lastPosition.longitude.toFixed(5)}${lastPosition.accuracy ? ` (±${Math.round(lastPosition.accuracy)}m)` : ''}`
+                                            : 'Acquiring GPS coordinates...'}
+                                        {lastSyncedAt ? ` · Last updated ${lastSyncedAt.toLocaleTimeString()}` : ''}
+                                    </p>
+                                </div>
+                            </div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const b = bookings.find(item => item.id === activeBookingId);
+                                    if (b) handleStopSharing(b);
+                                    else stopTracking({ persistStop: true });
+                                }}
+                                className="px-4 py-2 bg-white border border-red-200 text-red-700 font-bold text-xs rounded-xl hover:bg-red-50 transition-colors flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                            >
+                                <Square className="w-3.5 h-3.5 fill-current" /> Stop Sharing
+                            </button>
+                        </div>
+                    )}
+
+                    {(permissionDenied || trackingError) && (
+                        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-amber-900">
+                            <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0 mt-0.5" />
+                            <div className="text-xs space-y-1 min-w-0">
+                                <p className="font-extrabold text-sm">Location Permission &amp; Tracking Notice</p>
+                                <p className="font-medium leading-relaxed break-words">{trackingError}</p>
+                            </div>
+                        </div>
+                    )}
+
                     {/* FILTER TABS */}
-                    <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-2 border-b border-outline-variant/30">
+                    <div className="flex items-center gap-2 overflow-x-auto scrollbar-none pb-2 border-b border-outline-variant/30 w-full max-w-full">
                         {['all', 'pending', 'accepted', 'completed', 'rejected', 'cancelled'].map(st => (
                             <button
                                 key={st}
@@ -343,16 +485,26 @@ const ProviderDashboard = () => {
                     ) : (
                         <div className="space-y-4">
                             {filteredBookings.map(b => {
+                                const isThisTracking = activeBookingId === b.id && trackingState === 'active';
                                 const isBusy = updatingBookingId === b.id;
                                 const statusBadgeClass = STATUS_STYLES[b.status] || STATUS_STYLES.pending;
+                                const canShowRouteToggle = ['accepted', 'on_the_way'].includes(b.status);
+                                const showNavigationMap =
+                                    b.status === 'on_the_way' || expandedRouteBookingId === b.id;
                                 return (
-                                <div key={b.id} className="bg-white rounded-2xl p-5 sm:p-6 border border-outline-variant/30 shadow-xs flex flex-col sm:flex-row justify-between gap-4 w-full max-w-full min-w-0">
+                                <div key={b.id} className="bg-white rounded-2xl p-5 sm:p-6 border border-outline-variant/30 shadow-xs flex flex-col gap-4 w-full max-w-full min-w-0">
+                                <div className="flex flex-col sm:flex-row justify-between gap-4 w-full max-w-full min-w-0">
                                     <div className="space-y-2 w-full max-w-full min-w-0">
                                         <div className="flex flex-wrap items-center gap-2">
                                             <span className="font-extrabold text-sm sm:text-base text-on-surface truncate">Customer: {b.userName || 'Customer'}</span>
                                             <span className={`text-[10px] sm:text-[11px] font-extrabold px-2.5 py-0.5 rounded-full uppercase ${statusBadgeClass}`}>
                                                 {formatBookingStatus(b.status)}
                                             </span>
+                                            {isThisTracking && (
+                                                <span className="text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#e6f4f1] text-[#006a69] border border-[#006a69]/30 flex items-center gap-1">
+                                                    <Radio className="w-3 h-3 animate-pulse" /> Sharing Location
+                                                </span>
+                                            )}
                                         </div>
                                         <p className="text-[11px] text-on-surface-variant font-mono break-all">
                                             Ref: {b.id}{b.userEmail ? ` · ${b.userEmail}` : ''}
@@ -370,6 +522,11 @@ const ProviderDashboard = () => {
                                         {b.landmark && (
                                             <p className="text-[11px] text-on-surface-variant">
                                                 Landmark: {b.landmark}
+                                            </p>
+                                        )}
+                                        {b.customerLocation?.latitude && b.customerLocation?.longitude && (
+                                            <p className="text-[11px] text-[#006c49] font-semibold">
+                                                Customer GPS pinned ({b.customerLocation.latitude.toFixed(4)}, {b.customerLocation.longitude.toFixed(4)})
                                             </p>
                                         )}
                                         {b.notes && <p className="text-xs text-on-surface-variant bg-surface-container/40 p-2.5 rounded-xl italic">&quot;{b.notes}&quot;</p>}
@@ -400,18 +557,95 @@ const ProviderDashboard = () => {
                                                 </>
                                             )}
 
-                                            {['accepted', 'on_the_way', 'arrived', 'in_progress'].includes(b.status) && (
+                                            {b.status === 'accepted' && (
+                                                <>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            setExpandedRouteBookingId(
+                                                                expandedRouteBookingId === b.id ? null : b.id
+                                                            )
+                                                        }
+                                                        className="px-3.5 py-2 bg-[#e6f4f1] text-[#006a69] border border-[#006a69]/30 font-bold text-xs rounded-xl hover:bg-[#d5ece7] transition-colors flex items-center gap-1.5 cursor-pointer"
+                                                    >
+                                                        <MapPin className="w-3.5 h-3.5" />
+                                                        <span>{expandedRouteBookingId === b.id ? 'Hide Route' : 'View Route'}</span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        disabled={isBusy || trackingState === 'requesting'}
+                                                        onClick={() => handleStatusUpdate(b.id, 'on_the_way')}
+                                                        className="px-4 py-2 bg-[#006a69] text-white font-extrabold text-xs rounded-xl shadow-xs hover:bg-[#005655] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                                    >
+                                                        <Navigation className="w-3.5 h-3.5" />
+                                                        <span>{isBusy ? 'Starting...' : 'Start Journey'}</span>
+                                                    </button>
+                                                </>
+                                            )}
+
+                                            {b.status === 'on_the_way' && (
+                                                <>
+                                                    {!isThisTracking && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleResumeSharing(b)}
+                                                            className="px-3 py-2 bg-[#e6f4f1] text-[#006a69] border border-[#006a69]/30 font-bold text-xs rounded-xl hover:bg-[#d5ece7] transition-colors flex items-center gap-1.5 cursor-pointer"
+                                                        >
+                                                            <Radio className="w-3.5 h-3.5" /> Resume Sharing
+                                                        </button>
+                                                    )}
+                                                    <button
+                                                        type="button"
+                                                        disabled={isBusy}
+                                                        onClick={() => handleStatusUpdate(b.id, 'arrived')}
+                                                        className="px-4 py-2 bg-[#006c49] text-white font-extrabold text-xs rounded-xl shadow-xs hover:bg-[#00563a] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                                    >
+                                                        <MapPin className="w-3.5 h-3.5" /> Mark Arrived
+                                                    </button>
+                                                    {isThisTracking && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleStopSharing(b)}
+                                                            className="px-3 py-2 bg-red-50 text-red-700 border border-red-200 font-bold text-xs rounded-xl hover:bg-red-100 transition-colors cursor-pointer"
+                                                        >
+                                                            Stop Sharing
+                                                        </button>
+                                                    )}
+                                                </>
+                                            )}
+
+                                            {b.status === 'arrived' && (
+                                                <button
+                                                    type="button"
+                                                    disabled={isBusy}
+                                                    onClick={() => handleStatusUpdate(b.id, 'in_progress')}
+                                                    className="px-4 py-2 bg-[#006a69] text-white font-extrabold text-xs rounded-xl shadow-xs hover:bg-[#005655] transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                                >
+                                                    <Play className="w-3.5 h-3.5" /> Start Service
+                                                </button>
+                                            )}
+
+                                            {b.status === 'in_progress' && (
                                                 <button
                                                     type="button"
                                                     disabled={isBusy}
                                                     onClick={() => handleStatusUpdate(b.id, 'completed')}
                                                     className="px-4 py-2 bg-secondary text-white font-extrabold text-xs rounded-xl shadow-xs hover:bg-secondary/90 transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                                                 >
-                                                    <CheckCircle2 className="w-3.5 h-3.5" /> Mark Completed ✓
+                                                    <CheckCircle2 className="w-3.5 h-3.5" /> Complete Service
                                                 </button>
                                             )}
                                         </div>
                                     </div>
+                                </div>
+
+                                {canShowRouteToggle && showNavigationMap && (
+                                    <ProviderNavigationPanel
+                                        booking={b}
+                                        providerLivePosition={isThisTracking ? lastPosition : null}
+                                        isSharingGps={isThisTracking}
+                                    />
+                                )}
                                 </div>
                                 );
                             })}

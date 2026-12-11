@@ -93,7 +93,7 @@ service cloud.firestore {
         return isAuthenticated() && resource.data.providerId == request.auth.uid;
       }
 
-      // Customer can cancel pending or accepted bookings, or rate/review completed bookings.
+      // Customer can cancel pending, accepted, or on_the_way bookings, or rate/review completed bookings.
       // Customer cannot alter pricing, category, assigned parties, or progress workflow.
       function isValidCustomerBookingUpdate() {
         let diff = request.resource.data.diff(resource.data);
@@ -101,7 +101,7 @@ service cloud.firestore {
           diff.affectedKeys().hasOnly(['status', 'rating', 'reviewed', 'reviewComment', 'reviewedAt', 'updatedAt']) &&
           (
             !diff.affectedKeys().hasAny(['status']) ||
-            (resource.data.status in ['pending', 'accepted'] && request.resource.data.status == 'cancelled')
+            (resource.data.status in ['pending', 'accepted', 'on_the_way'] && request.resource.data.status == 'cancelled')
           ) &&
           (
             !diff.affectedKeys().hasAny(['rating', 'reviewed', 'reviewComment']) ||
@@ -111,7 +111,10 @@ service cloud.firestore {
 
       // Assigned provider can only update job execution status through valid transitions:
       // - 'pending' -> 'accepted' or 'rejected'
-      // - 'accepted' -> 'completed' or 'rejected'
+      // - 'accepted' -> 'on_the_way', 'completed', or 'rejected'
+      // - 'on_the_way' -> 'arrived', 'in_progress', 'completed', or 'rejected'
+      // - 'arrived' -> 'in_progress' or 'completed'
+      // - 'in_progress' -> 'completed'
       // Provider cannot alter pricing, customer ID, notes, review ratings, or admin flags.
       function isValidProviderBookingUpdate() {
         let diff = request.resource.data.diff(resource.data);
@@ -119,7 +122,10 @@ service cloud.firestore {
           diff.affectedKeys().hasOnly(['status', 'updatedAt']) &&
           (
             (resource.data.status == 'pending' && request.resource.data.status in ['accepted', 'rejected']) ||
-            (resource.data.status in ['accepted', 'on_the_way', 'arrived', 'in_progress'] && request.resource.data.status in ['completed', 'rejected'])
+            (resource.data.status == 'accepted' && request.resource.data.status in ['on_the_way', 'completed', 'rejected']) ||
+            (resource.data.status == 'on_the_way' && request.resource.data.status in ['arrived', 'in_progress', 'completed', 'rejected']) ||
+            (resource.data.status == 'arrived' && request.resource.data.status in ['in_progress', 'completed']) ||
+            (resource.data.status == 'in_progress' && request.resource.data.status == 'completed')
           );
       }
 
@@ -227,6 +233,46 @@ service cloud.firestore {
 
       // Immutable audit log: cannot update or delete once written
       allow update, delete: if false;
+    }
+
+    // ─── Live Tracking Collection (1 doc per bookingId) ───────────
+    match /tracking/{bookingId} {
+      function getBookingData() {
+        return get(/databases/$(database)/documents/bookings/$(bookingId)).data;
+      }
+
+      // Only the assigned customer, assigned provider, or admin can read live tracking
+      allow read: if isAuthenticated() && (
+        (resource == null
+          ? (getBookingData().userId == request.auth.uid || getBookingData().providerId == request.auth.uid)
+          : (resource.data.customerId == request.auth.uid || resource.data.providerId == request.auth.uid)
+        ) ||
+        isAdmin()
+      );
+
+      // Only the assigned provider can create/update tracking for their own booking
+      // Cannot start or maintain active tracking before acceptance or after completion/cancellation
+      allow create, update: if isAuthenticated() &&
+        getBookingData().providerId == request.auth.uid &&
+        request.resource.data.bookingId == bookingId &&
+        request.resource.data.providerId == request.auth.uid &&
+        request.resource.data.customerId == getBookingData().userId &&
+        request.resource.data.keys().hasOnly([
+          'bookingId', 'providerId', 'customerId',
+          'latitude', 'longitude', 'accuracy', 'heading', 'speed',
+          'trackingStatus', 'updatedAt'
+        ]) &&
+        request.resource.data.trackingStatus in ['active', 'arrived', 'stopped'] &&
+        (
+          request.resource.data.trackingStatus == 'stopped' ||
+          getBookingData().status in ['accepted', 'on_the_way', 'arrived', 'in_progress']
+        );
+
+      // Assigned provider, customer, or admin can delete/clean up tracking record
+      allow delete: if (isAuthenticated() && (
+        getBookingData().providerId == request.auth.uid ||
+        getBookingData().userId == request.auth.uid
+      )) || isAdmin();
     }
 
     // ─── Active Booking Locks (Prevents duplicate active bookings per customer+provider) ─

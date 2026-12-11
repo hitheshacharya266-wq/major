@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Calendar, CheckCircle2, Clock, Tag } from 'lucide-react';
+import { Calendar, CheckCircle2, Clock, Navigation, Radio, Tag } from 'lucide-react';
 import { formatBookingStatus, formatCurrency, STATUS_STYLES } from '../utils/helpers';
 
 /**
@@ -9,6 +9,7 @@ const ActiveBookingPanel = ({ booking }) => {
     if (!booking) return null;
 
     const statusBadgeClass = STATUS_STYLES[booking.status] || STATUS_STYLES.pending;
+    const isOnTheWay = booking.status === 'on_the_way';
 
     return (
         <div className="bg-white/95 backdrop-blur-md p-5 sm:p-6 rounded-2xl border border-[#006a69]/30 shadow-lg space-y-4 w-full">
@@ -26,6 +27,13 @@ const ActiveBookingPanel = ({ booking }) => {
                     </p>
                 </div>
             </div>
+
+            {isOnTheWay && (
+                <div className="bg-[#e6f4f1] border border-[#006a69]/25 rounded-xl p-3 flex items-center gap-2.5 text-xs font-extrabold text-[#006a69]">
+                    <Radio className="w-4 h-4 animate-pulse shrink-0" />
+                    <span>Your service provider is on the way</span>
+                </div>
+            )}
 
             <div className="bg-[#f8f9ff] rounded-xl p-4 border border-outline-variant/25 space-y-2.5 text-xs sm:text-sm">
                 <div className="flex items-center justify-between gap-2">
@@ -66,12 +74,24 @@ const ActiveBookingPanel = ({ booking }) => {
                 </div>
             </div>
 
-            <Link
-                to="/my-bookings"
-                className="w-full py-3 px-4 bg-[#006a69] hover:bg-[#005655] text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors shadow-sm"
-            >
-                <span>View Existing Booking in My Bookings</span>
-            </Link>
+            <div className="flex flex-col gap-2.5">
+                {isOnTheWay && (
+                    <Link
+                        to="/my-bookings#live-tracking-section"
+                        className="w-full py-3 px-4 bg-[#006c49] hover:bg-[#00563a] text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors shadow-sm"
+                    >
+                        <Navigation className="w-4 h-4" />
+                        <span>Track Provider Live</span>
+                    </Link>
+                )}
+
+                <Link
+                    to="/my-bookings"
+                    className="w-full py-3 px-4 bg-[#006a69] hover:bg-[#005655] text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-colors shadow-sm"
+                >
+                    <span>View Existing Booking in My Bookings</span>
+                </Link>
+            </div>
         </div>
     );
 };

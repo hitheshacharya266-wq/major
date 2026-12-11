@@ -6,6 +6,7 @@ import PageTransition from '../components/PageTransition';
 import LoadingSpinner from '../components/LoadingSpinner';
 import Footer from '../components/Footer';
 import ProviderAvatar from '../components/ProviderAvatar';
+import CustomerTrackingPanel from '../components/CustomerTrackingPanel';
 import { Link } from 'react-router-dom';
 import { Search, MapPin, CreditCard, HelpCircle, Navigation, AlertTriangle } from 'lucide-react';
 import ReportModal from '../components/ReportModal';
@@ -158,6 +159,18 @@ const UserDashboard = () => {
                         </div>
                     </div>
 
+                    {/* LIVE TRACKING SECTION (Visible only when booking is on_the_way) */}
+                    {bookings
+                        .filter(b => b.status === 'on_the_way')
+                        .map(activeBooking => (
+                            <div key={`track-${activeBooking.id}`} id="live-tracking-section">
+                                <CustomerTrackingPanel
+                                    booking={activeBooking}
+                                    currentUserId={currentUser?.uid}
+                                />
+                            </div>
+                        ))}
+
                     {/* TABS HEADER */}
                     <div className="border-b border-outline-variant/30 flex gap-4 sm:gap-6 text-xs sm:text-sm font-extrabold overflow-x-auto scrollbar-none pt-2 w-full">
                         <span className="text-[#004d4c] border-b-2 border-[#004d4c] pb-2 cursor-pointer shrink-0">
@@ -265,20 +278,27 @@ const UserDashboard = () => {
                             <div className="bg-[#e6f4f1] rounded-3xl p-6 border border-[#004d4c]/15 shadow-2xs space-y-4 text-left">
                                 <h3 className="font-black text-base sm:text-lg text-[#004d4c]">Quick Actions</h3>
                                 <div className="space-y-3">
-                                    <Link
-                                        to="/search"
+                                    <div
+                                        onClick={() => {
+                                            const el = document.getElementById('live-tracking-section');
+                                            if (el) {
+                                                el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                                            } else {
+                                                toast('Live tracking appears automatically once your provider starts the journey.');
+                                            }
+                                        }}
                                         className="bg-white p-3.5 rounded-2xl border border-outline-variant/20 flex items-center gap-3 shadow-2xs hover:border-[#004d4c] transition-colors cursor-pointer"
                                     >
                                         <div className="w-10 h-10 rounded-xl bg-[#e6f4f1] text-[#004d4c] flex items-center justify-center font-bold shrink-0">
                                             <Navigation className="w-5 h-5 text-[#004d4c]" />
                                         </div>
                                         <div>
-                                            <p className="text-xs sm:text-sm font-black text-on-surface">Book Again</p>
+                                            <p className="text-xs sm:text-sm font-black text-on-surface">Track Booking</p>
                                             <p className="text-[11px] text-on-surface-variant font-medium">
-                                                Find verified pros nearby
+                                                {bookings.some(b => b.status === 'on_the_way') ? 'Provider on the way — tap to view' : 'Real-time updates'}
                                             </p>
                                         </div>
-                                    </Link>
+                                    </div>
 
                                     <div className="bg-white p-3.5 rounded-2xl border border-outline-variant/20 flex items-center gap-3 shadow-2xs hover:border-[#004d4c] transition-colors cursor-pointer">
                                         <div className="w-10 h-10 rounded-xl bg-[#e6f4f1] text-[#004d4c] flex items-center justify-center font-bold shrink-0">

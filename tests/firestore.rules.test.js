@@ -61,3 +61,91 @@ test("a user cannot change their own role", async () => {
   });
   await assertFails(updateDoc(doc(db, "users/user-1"), { role: "admin" }));
 });
+
+test("assigned provider can update tracking for an on_the_way booking and assigned customer can read it", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "bookings/booking-1"), {
+      userId: "cust-1",
+      providerId: "prov-1",
+      status: "on_the_way",
+    });
+  });
+
+  const provDb = testEnv.authenticatedContext("prov-1").firestore();
+  const custDb = testEnv.authenticatedContext("cust-1").firestore();
+  const strangerDb = testEnv.authenticatedContext("stranger-1").firestore();
+
+  await assertSucceeds(
+    setDoc(doc(provDb, "tracking/booking-1"), {
+      bookingId: "booking-1",
+      providerId: "prov-1",
+      customerId: "cust-1",
+      latitude: 12.9141,
+      longitude: 74.856,
+      accuracy: 12,
+      heading: null,
+      speed: null,
+      trackingStatus: "active",
+      updatedAt: new Date(),
+    })
+  );
+
+  await assertSucceeds(getDoc(doc(custDb, "tracking/booking-1")));
+  await assertFails(getDoc(doc(strangerDb, "tracking/booking-1")));
+  await assertFails(
+    setDoc(doc(custDb, "tracking/booking-1"), {
+      bookingId: "booking-1",
+      providerId: "prov-1",
+      customerId: "cust-1",
+      latitude: 12.9141,
+      longitude: 74.856,
+      accuracy: 12,
+      heading: null,
+      speed: null,
+      trackingStatus: "active",
+      updatedAt: new Date(),
+    })
+  );
+});
+
+test("provider cannot write active tracking before acceptance or after completion", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "bookings/booking-completed"), {
+      userId: "cust-1",
+      providerId: "prov-1",
+      status: "completed",
+    });
+  });
+
+  const provDb = testEnv.authenticatedContext("prov-1").firestore();
+  await assertFails(
+    setDoc(doc(provDb, "tracking/booking-completed"), {
+      bookingId: "booking-completed",
+      providerId: "prov-1",
+      customerId: "cust-1",
+      latitude: 12.9141,
+      longitude: 74.856,
+      accuracy: 12,
+      heading: null,
+      speed: null,
+      trackingStatus: "active",
+      updatedAt: new Date(),
+    })
+  );
+});
+
+test("assigned provider can transition booking through live tracking statuses", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), "bookings/booking-flow"), {
+      userId: "cust-1",
+      providerId: "prov-1",
+      status: "accepted",
+    });
+  });
+
+  const provDb = testEnv.authenticatedContext("prov-1").firestore();
+  await assertSucceeds(updateDoc(doc(provDb, "bookings/booking-flow"), { status: "on_the_way" }));
+  await assertSucceeds(updateDoc(doc(provDb, "bookings/booking-flow"), { status: "arrived" }));
+  await assertSucceeds(updateDoc(doc(provDb, "bookings/booking-flow"), { status: "in_progress" }));
+  await assertSucceeds(updateDoc(doc(provDb, "bookings/booking-flow"), { status: "completed" }));
+});

@@ -11,9 +11,10 @@ export default defineConfig({
       name: 'local-api-admin-middleware',
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
-          if (req.url && req.url.startsWith('/api/admin')) {
+          if (req.url && (req.url.startsWith('/api/admin') || req.url.startsWith('/api/routes'))) {
             try {
-              const { default: handler } = await import('./api/admin.js');
+              const modulePath = req.url.startsWith('/api/routes') ? './api/routes.js' : './api/admin.js';
+              const { default: handler } = await import(modulePath);
               let body = '';
               req.on('data', chunk => { body += chunk; });
               req.on('end', async () => {
